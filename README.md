@@ -253,6 +253,13 @@ airport.
 - **Icing encounters** count flights through icing SIGMET/AIRMET areas or
   near icing pilot reports; model-only potential is shown separately.
 
+**PDF report:** the **Export PDF report** button (top of the sidebar here, top
+right on the public site) lets you tick the sections to include: Summary,
+Over time, Crosswind, Icing, Flight duration and Breakdown. The report
+always uses the filters currently applied, and the title, filters and data
+sources are always included. Locally it's built with fpdf2 and vl-convert;
+on the public site, in the browser with jsPDF.
+
 ### Public version (GitHub Pages)
 
 `docs/index.html` is a static twin of the panel (same filters and metrics,

@@ -38,7 +38,22 @@ body {
   margin: 0; background: var(--surface-0); color: var(--text-primary);
   font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
 }
-header { padding: 20px 24px 8px; }
+header { padding: 20px 24px 8px; display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-start; justify-content: space-between; }
+.export { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
+.btn-primary { border: 0; border-radius: 8px; padding: 9px 14px; background: var(--accent); color: var(--accent-ink); font: inherit; font-size: 14px; font-weight: 600; cursor: pointer; }
+.btn-primary:disabled { opacity: .6; cursor: progress; }
+dialog { border: 1px solid var(--border); border-radius: 14px; background: var(--surface-1); color: var(--text-primary); padding: 20px; width: min(440px, calc(100vw - 32px)); }
+dialog::backdrop { background: rgb(0 0 0 / .45); }
+dialog h2 { margin: 0 0 6px; font-size: 18px; }
+dialog p { margin: 0 0 12px; color: var(--text-secondary); font-size: 13px; }
+.opts { display: grid; gap: 6px; }
+.opt { display: flex; gap: 10px; align-items: flex-start; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; cursor: pointer; background: var(--surface-2); }
+.opt input { margin-top: 3px; accent-color: var(--accent); }
+.opt small { display: block; color: var(--text-muted); font-size: 12px; }
+.dlg-actions { display: grid; grid-template-columns: auto 1fr auto auto; gap: 8px; align-items: center; margin-top: 14px; }
+.dlg-actions .clear { width: auto; }
+.link { border: 0; background: none; color: var(--accent); font: inherit; font-size: 13px; cursor: pointer; padding: 0; }
+.export small { color: var(--text-muted); font-size: 12px; min-height: 1em; }
 header h1 { margin: 0; font-size: 26px; letter-spacing: -0.01em; }
 header p { margin: 4px 0 0; color: var(--text-secondary); font-size: 13px; }
 .layout { display: grid; grid-template-columns: 290px minmax(0, 1fr); gap: 20px; padding: 12px 24px 40px; align-items: start; }
@@ -100,6 +115,7 @@ footer a, .note a { color: inherit; }
 @media (max-width: 900px) {
   .layout { grid-template-columns: 1fr; padding: 8px 16px 32px; }
   header { padding: 16px 16px 4px; }
+  .export { align-items: flex-start; }
   aside { position: static; max-height: none; }
   footer { padding: 0 16px 24px; }
 }
@@ -110,8 +126,14 @@ footer a, .note a { color: inherit; }
 </head>
 <body>
 <header>
-  <h1>✈️ Flight Ops Panel</h1>
-  <p id="subtitle">Loading…</p>
+  <div>
+    <h1>✈️ Flight Ops Panel</h1>
+    <p id="subtitle">Loading…</p>
+  </div>
+  <div class="export">
+    <button class="btn-primary" id="pdfBtn" disabled aria-haspopup="dialog">Export PDF report</button>
+    <small id="pdfStatus" role="status"></small>
+  </div>
 </header>
 <div class="layout">
   <aside aria-label="Filters">
@@ -199,6 +221,17 @@ footer a, .note a { color: inherit; }
     </section>
   </main>
 </div>
+<dialog id="pdfDialog" aria-labelledby="pdfTitle">
+  <h2 id="pdfTitle">Export PDF report</h2>
+  <p>Pick the sections to include. The report uses the filters currently applied; the title, filters and data sources are always included.</p>
+  <div id="pdfSections" class="opts"></div>
+  <div class="dlg-actions">
+    <button type="button" class="link" id="pdfAll">Select all</button>
+    <span></span>
+    <button type="button" class="clear" id="pdfCancel">Cancel</button>
+    <button type="button" class="btn-primary" id="pdfGo">Download PDF</button>
+  </div>
+</dialog>
 <footer>
   Data: <a href="https://opensky-network.org">OpenSky Network</a> ADS-B state vectors and aircraft database,
   <a href="https://aviationweather.gov/data/api/">NOAA Aviation Weather Center</a> METARs, SIGMETs and PIREPs,
@@ -381,19 +414,25 @@ function baseConfig() {
 const eventScale = () => ({domain: ["Takeoff", "Landing"], range: [css("--takeoff"), css("--landing")]});
 const bar = (extra = {}) => ({type: "bar", cornerRadiusTopLeft: 4, cornerRadiusTopRight: 4, ...extra});
 
+const titleOf = (el) => $(el).closest(".card")?.querySelector("h3")?.textContent || "";
 function draw(el, spec, nGroups, pxPerGroup = 180) {
   const host = $(el);
   if (!spec) return;
+  if (S.report) S.report.charts[el] = {spec, nGroups, pxPerGroup, title: titleOf(el)};
   const full = host.clientWidth || 600;
   const width = nGroups && nGroups * pxPerGroup < full ? Math.max(nGroups * pxPerGroup, 240) : "container";
   vegaEmbed(host, {$schema: "https://vega.github.io/schema/vega-lite/v5.json", width, autosize: {type: "fit", contains: "padding"},
     config: baseConfig(), ...spec}, {actions: false, renderer: "svg"});
 }
-function emptyChart(el, msg) { $(el).innerHTML = `<div class="empty">${esc(msg)}</div>`; }
+function emptyChart(el, msg) {
+  $(el).innerHTML = `<div class="empty">${esc(msg)}</div>`;
+  if (S.report) S.report.charts[el] = {empty: msg, title: titleOf(el)};
+}
 
 // ------------------------------------------------------------ tables
 function table(el, cols, rows, {limit = 500} = {}) {
   const host = $(el);
+  if (S.report) S.report.tables[el] = {cols, rows};
   if (!rows.length) { host.innerHTML = `<div class="empty">Nothing for these filters.</div>`; return; }
   let sortKey = null, dir = -1;
   const render = () => {
@@ -459,7 +498,9 @@ async function update() {
   const kpis = [
     ["Takeoffs", takeoffs.length.toLocaleString(), ""],
     ["Landings", landings.length.toLocaleString(), ""],
-    pairs.length ? ["Avg flight duration", fmtDur(durPairs), `takeoff → landing, ${pairs.length} flight(s)`]
+    pairs.length ? ["Avg flight duration", fmtDur(durPairs), pairs.length < 10
+                     ? `⚠ only ${pairs.length} flight(s) with takeoff and landing seen`
+                     : `takeoff → landing, ${pairs.length} flights`]
                  : ["Avg flight duration (tracked)", fmtDur(mean(flights.map((r) => r.dur))), "first to last sighting"],
     ["Flights with icing encounters", encounters.length.toLocaleString(), "airborne flights, takeoff/landing not needed"],
     ["Avg crosswind at takeoff", fmtKt(mean(windTo)), `${windTo.length} rated takeoff(s)`],
@@ -471,6 +512,10 @@ async function update() {
   $("kpinote").textContent = `Crosswind averages use runway confidence ≥ ${f.conf} and a METAR. ` +
     `Model-only icing potential: ${icing.length - encounters.length} flight(s). ` +
     `Tracked flights: ${flights.length.toLocaleString()} (avg ${fmtDur(mean(flights.map((r) => r.dur)))} first-to-last sighting).`;
+  // Everything rendered below is also recorded here for the PDF report.
+  S.report = {f: {...f}, grain: S.grain, scope: $("scope").textContent, kpis, note: $("kpinote").textContent,
+              charts: {}, tables: {}, iceKpis: [], durNote: "", showModel: $("showModel").checked,
+              dimLabel: $("dim").selectedOptions[0].textContent};
 
   renderTime(ctx); renderWind(ctx); renderIce(ctx); renderDur(ctx); renderBreak(ctx);
 }
@@ -579,6 +624,7 @@ function renderIce({icing, encounters}) {
     ["Likely filed the report", icing.filter((r) => r.reporter).length],
     ["Model potential only", icing.length - encounters.length],
   ];
+  if (S.report) S.report.iceKpis = k;
   $("iceKpis").innerHTML = k.map(([a, b]) => `<div class="kpi"><div class="k">${esc(a)}</div><div class="v">${esc(b)}</div></div>`).join("");
   const rows = ($("showModel").checked ? icing : encounters).map((r) => {
     const a = aircraftInfo(r.icao24);
@@ -600,7 +646,9 @@ function renderDur({pairs, flights}) {
   if (!pairs.length) {
     emptyChart("chartDur", "No flight had both its takeoff and landing observed for these filters.");
     table("tblRoutes", [], []);
-    $("durNote").textContent = tracked; return;
+    $("durNote").textContent = tracked;
+    if (S.report) S.report.durNote = tracked;
+    return;
   }
   draw("chartDur", {
     data: {values: pairs.map((p) => ({Minutes: p.dur}))}, height: 240, mark: bar({color: css("--takeoff")}),
@@ -615,6 +663,7 @@ function renderDur({pairs, flights}) {
   table("tblRoutes", [{key: "from", label: "From"}, {key: "to", label: "To"}, {key: "n", label: "Flights", num: true},
     {key: "avg", label: "Avg duration", num: true, fmt: (v) => fmtDur(v)}], routes);
   $("durNote").textContent = `${pairs.length} flight(s) with both takeoff and landing observed. ${tracked}`;
+  if (S.report) S.report.durNote = $("durNote").textContent;
 }
 
 function renderBreak({f, events, wind, encounters, pairs}) {
@@ -640,6 +689,234 @@ function renderBreak({f, events, wind, encounters, pairs}) {
   if (dim !== "airport") cols.push({key: "ice", label: "Icing encounters", num: true}, {key: "flights", label: "Flights (TO→LDG)", num: true},
     {key: "dur", label: "Avg duration", num: true, fmt: (v) => (v == null ? "" : fmtDur(v))});
   table("tblBreak", cols, data);
+}
+
+
+// ------------------------------------------------------------ PDF report
+// Built from S.report (what the panel currently shows), with jsPDF loaded on
+// first use. Always printed in the light palette.
+const PDF_LIBS = [
+  "https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js",
+  "https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.8.2/jspdf.plugin.autotable.min.js",
+];
+const LIGHT = {"#3987e5": "#2a78d6", "#d95926": "#eb6834", "#9085e9": "#6250d6"};  // dark -> light series colors
+const PX_PER_MM = 3.4;
+const PDF_SECTIONS = [
+  {id: "summary", label: "Summary", hint: "headline metrics"},
+  {id: "time", label: "Over time", hint: "takeoffs/landings, average crosswind and icing per period"},
+  {id: "wind", label: "Crosswind", hint: "distribution, by airport, strongest crosswinds"},
+  {id: "ice", label: "Icing", hint: "flights with icing encounters"},
+  {id: "dur", label: "Flight duration", hint: "histogram and routes"},
+  {id: "break", label: "Breakdown", hint: "table by the dimension chosen in the Breakdown tab"},
+];
+const PDF_PREF_KEY = "flightops.pdfSections";
+
+function openPdfDialog() {
+  let saved = null;
+  try { saved = JSON.parse(localStorage.getItem(PDF_PREF_KEY)); } catch (e) { /* storage unavailable */ }
+  const chosen = new Set(Array.isArray(saved) && saved.length ? saved : PDF_SECTIONS.map((x) => x.id));
+  $("pdfSections").innerHTML = PDF_SECTIONS.map((x) =>
+    `<label class="opt"><input type="checkbox" value="${x.id}" ${chosen.has(x.id) ? "checked" : ""}>
+      <span><b>${esc(x.label)}</b><small>${esc(x.hint)}</small></span></label>`).join("");
+  const sync = () => { $("pdfGo").disabled = !$("pdfSections").querySelector("input:checked"); };
+  $("pdfSections").querySelectorAll("input").forEach((i) => i.addEventListener("change", sync));
+  sync();
+  $("pdfDialog").showModal();
+}
+
+function startPdfExport() {
+  const sections = [...$("pdfSections").querySelectorAll("input:checked")].map((i) => i.value);
+  try { localStorage.setItem(PDF_PREF_KEY, JSON.stringify(sections)); } catch (e) { /* storage unavailable */ }
+  $("pdfDialog").close();
+  exportPdf(sections);
+}
+
+function loadScript(src) {
+  return new Promise((resolve, reject) => {
+    if (document.querySelector(`script[src="${src}"]`)) return resolve();
+    const el = document.createElement("script");
+    el.src = src; el.onload = resolve; el.onerror = () => reject(new Error(`could not load ${src}`));
+    document.head.appendChild(el);
+  });
+}
+
+// The standard PDF fonts only cover Latin-1.
+const pdfText = (v) => String(v ?? "").replace(/⚠\s*/g, "").replace(/→/g, "->").replace(/≥/g, ">=").replace(/[–—]/g, "-")
+  .replace(/·/g, "|").replace(/×/g, "x").replace(/[^\x00-\xFF]/g, "?");
+
+function printConfig() {
+  return {
+    background: "#ffffff", view: {stroke: null}, font: "Helvetica, Arial, sans-serif",
+    axis: {labelColor: "#52514e", titleColor: "#52514e", gridColor: "#e6e5e0", domainColor: "#c9c8c1", tickColor: "#c9c8c1",
+           labelFontSize: 11, titleFontSize: 11, titleFontWeight: 500},
+    legend: {labelColor: "#0b0b0b", orient: "top", title: null, labelFontSize: 11, symbolType: "square"},
+  };
+}
+
+async function chartPng(entry, widthMm) {
+  const avail = Math.round(widthMm * PX_PER_MM);
+  const n = entry.nGroups, per = Math.round(entry.pxPerGroup * 0.8);
+  const width = n && n * per < avail ? Math.max(n * per, 220) : avail;
+  let json = JSON.stringify(entry.spec);
+  for (const [dark, light] of Object.entries(LIGHT)) json = json.split(dark).join(light);
+  const spec = {$schema: "https://vega.github.io/schema/vega-lite/v5.json", ...JSON.parse(json), width,
+                autosize: {type: "fit", contains: "padding"}, config: printConfig()};
+  const view = new vega.View(vega.parse(vegaLite.compile(spec).spec), {renderer: "none"});
+  const url = await view.toImageURL("png", 2);
+  view.finalize();
+  const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = url; });
+  return {url, wMm: img.naturalWidth / 2 / PX_PER_MM, hMm: img.naturalHeight / 2 / PX_PER_MM};
+}
+
+async function exportPdf(sections) {
+  const btn = $("pdfBtn"), status = $("pdfStatus");
+  const R = S.report;
+  if (!R || !sections.length) return;
+  const want = new Set(sections);
+  btn.disabled = true; status.textContent = "Building PDF…";
+  try {
+    await Promise.all(PDF_LIBS.slice(0, 1).map(loadScript));
+    await loadScript(PDF_LIBS[1]);
+    const {jsPDF} = window.jspdf;
+    const doc = new jsPDF({orientation: "landscape", unit: "mm", format: "a4", compress: true});
+    const W = 297, H = 210, M = 12, CW = W - 2 * M, BOTTOM = H - 12;
+    let y = M;
+    const need = (h) => { if (y + h > BOTTOM) { doc.addPage(); y = M; } };
+    const ink = (c) => doc.setTextColor(...c);
+    const TEXT = [11, 11, 11], MUTED = [82, 81, 78];
+    const heading = (t, h = 8) => { need(h + 20); doc.setFont("helvetica", "bold"); doc.setFontSize(12); ink(TEXT); doc.text(pdfText(t), M, y + 5); y += h; };
+    const para = (t, size = 8.5) => {
+      doc.setFont("helvetica", "normal"); doc.setFontSize(size); ink(MUTED);
+      const lines = doc.splitTextToSize(pdfText(t), CW);
+      need(lines.length * size * 0.42 + 2); doc.text(lines, M, y + 3); y += lines.length * size * 0.42 + 3;
+    };
+
+    // Title block
+    doc.setFont("helvetica", "bold"); doc.setFontSize(20); ink(TEXT); doc.text("Flight Ops Report", M, y + 7); y += 11;
+    const now = new Date().toISOString().slice(0, 16).replace("T", " ");
+    para(`Generated ${now} UTC from ${location.origin}${location.pathname} | data updated ${S.index.generated_utc.slice(0, 16).replace("T", " ")} UTC`);
+    para(`Filters: ${R.scope}`, 9.5);
+    para(`Settings: runway confidence >= ${R.f.conf}, strong crosswind >= ${R.f.threshold} kt, charts grouped by ${R.grain}.`);
+    y += 2;
+
+    const section = (t, follow = 40) => {
+      need(14 + follow);  // keep the heading with the start of its content
+      y += 2;
+      doc.setDrawColor(42, 120, 214); doc.setLineWidth(0.6); doc.line(M, y, M + CW, y); doc.setLineWidth(0.2);
+      doc.setFont("helvetica", "bold"); doc.setFontSize(14); ink(TEXT); doc.text(pdfText(t), M, y + 7); y += 11;
+    };
+    para(`Sections: ${PDF_SECTIONS.filter((x) => want.has(x.id)).map((x) => x.label).join(", ")}.`);
+    y += 2;
+
+    // Charts: one full-width, or pairs side by side
+    const half = (CW - 6) / 2;
+    // Charts are rendered first so their height is known before placing them.
+    const prepRow = async (ids, widthMm) => {
+      const imgs = [];
+      for (const id of ids) {
+        const e = R.charts[id];
+        if (!e) continue;
+        imgs.push({e, img: e.empty ? null : await chartPng(e, widthMm)});
+      }
+      return {imgs, widthMm, rowH: imgs.length ? Math.max(...imgs.map(({img}) => (img ? img.hMm : 8))) + 8 : 0};
+    };
+    const placeRow = ({imgs, widthMm, rowH}) => {
+      if (!imgs.length) return;
+      need(rowH);
+      imgs.forEach(({e, img}, i) => {
+        const x = M + i * (widthMm + 6);
+        doc.setFont("helvetica", "bold"); doc.setFontSize(10.5); ink(TEXT); doc.text(pdfText(e.title), x, y + 4);
+        if (img) doc.addImage(img.url, "PNG", x, y + 6, img.wMm, img.hMm, undefined, "FAST");
+        else { doc.setFont("helvetica", "normal"); doc.setFontSize(8.5); ink(MUTED); doc.text(pdfText(e.empty), x, y + 10); }
+      });
+      y += rowH + 4;
+    };
+    const tbl = (id, title, limit, {skip = []} = {}) => {
+      const t = R.tables[id];
+      if (title) heading(title);
+      if (!t || !t.rows.length) { para("Nothing for these filters."); return; }
+      const cols = t.cols.filter((c) => !skip.includes(c.key));
+      const body = t.rows.slice(0, limit).map((r) => cols.map((c) => pdfText(c.fmt ? c.fmt(r[c.key], r) : r[c.key])));
+      need(20);
+      doc.autoTable({
+        startY: y, head: [cols.map((c) => pdfText(c.label))], body, margin: {left: M, right: M, bottom: 14},
+        styles: {font: "helvetica", fontSize: 7.5, cellPadding: 1.2, textColor: TEXT, lineColor: [221, 220, 214], lineWidth: 0.1},
+        headStyles: {fillColor: [42, 120, 214], textColor: 255, fontStyle: "bold"},
+        alternateRowStyles: {fillColor: [247, 247, 245]},
+        columnStyles: Object.fromEntries(cols.map((c, i) => [i, {halign: c.num ? "right" : "left"}])),
+      });
+      y = doc.lastAutoTable.finalY + 3;
+      if (t.rows.length > limit) para(`Top ${limit} of ${t.rows.length} rows.`, 7.5);
+      y += 4;
+    };
+
+    if (want.has("summary")) {
+      section("Summary");
+      const gap = 4, bw = (CW - 3 * gap) / 4, bh = 19;
+      R.kpis.forEach(([k, v, sub], i) => {
+        if (i % 4 === 0) { if (i) y += bh + gap; need(bh); }
+        const x = M + (i % 4) * (bw + gap);
+        doc.setFillColor(244, 244, 242); doc.setDrawColor(221, 220, 214); doc.roundedRect(x, y, bw, bh, 2, 2, "FD");
+        doc.setFont("helvetica", "normal"); doc.setFontSize(8); ink(MUTED); doc.text(pdfText(k), x + 3, y + 5);
+        doc.setFont("helvetica", "bold"); doc.setFontSize(14); ink(TEXT); doc.text(pdfText(v), x + 3, y + 12);
+        doc.setFont("helvetica", "normal"); doc.setFontSize(7); ink(MUTED); doc.text(pdfText(sub), x + 3, y + 16.5);
+      });
+      y += bh + 5;
+      para(R.note);
+    }
+    if (want.has("time")) {
+      status.textContent = "Rendering charts…";
+      const first = await prepRow(["chartCounts"], CW);
+      section("Over time", first.rowH);
+      placeRow(first);
+      placeRow(await prepRow(["chartWind", "chartIce"], half));
+    }
+    if (want.has("wind")) {
+      status.textContent = "Rendering charts…";
+      const first = await prepRow(["chartDist"], half);
+      section("Crosswind", first.rowH);
+      placeRow(first);
+      tbl("tblAirports", "Crosswind by airport", 25);
+      tbl("tblStrong", "Strongest crosswinds", 25, {skip: ["metar"]});
+      para("Headwind below zero is a tailwind. Crosswind uses the METAR's mean wind; gust crosswind uses the reported gust.", 7.5);
+    }
+    if (want.has("ice")) {
+      section(R.showModel ? "Icing (including model-only potential)" : "Icing encounters");
+      para(R.iceKpis.map(([k, v]) => `${k}: ${v}`).join(" | "));
+      tbl("tblIce", "", 40);
+    }
+    if (want.has("dur")) {
+      const first = await prepRow(["chartDur"], half);
+      section("Flight duration", first.rowH);
+      placeRow(first);
+      tbl("tblRoutes", "Routes (takeoff -> landing)", 25);
+      if (R.durNote) para(R.durNote);
+    }
+    if (want.has("break")) {
+      section(`Breakdown by ${R.dimLabel.replace(" (takeoffs/landings only)", "")}`);
+      tbl("tblBreak", "", 30);
+    }
+    y += 2;
+
+    para("Data: OpenSky Network ADS-B state vectors and aircraft database; NOAA Aviation Weather Center METARs, SIGMETs, " +
+         "G-AIRMETs and PIREPs; Open-Meteo model data; OurAirports. Takeoffs, landings and runways are estimated from sampled " +
+         "positions; icing means the flight crossed airspace with forecast or reported icing, not that ice accreted. " +
+         "Not for operational use.", 7.5);
+
+    const pages = doc.getNumberOfPages();
+    for (let i = 1; i <= pages; i++) {
+      doc.setPage(i); doc.setFont("helvetica", "normal"); doc.setFontSize(7.5); ink(MUTED);
+      doc.text(pdfText(`Flight Ops Report | ${R.f.from} -> ${R.f.to} (UTC)`), M, H - 6);
+      doc.text(`Page ${i} of ${pages}`, W - M, H - 6, {align: "right"});
+    }
+    doc.save(`flight-ops-report_${R.f.from}_${R.f.to}.pdf`);
+    status.textContent = `Saved (${pages} page${pages > 1 ? "s" : ""}).`;
+  } catch (err) {
+    console.error(err);
+    status.textContent = `PDF export failed: ${err.message}`;
+  } finally {
+    btn.disabled = false;
+  }
 }
 
 // ------------------------------------------------------------ boot
@@ -684,6 +961,11 @@ async function boot() {
     update();
   });
   matchMedia("(prefers-color-scheme: dark)").addEventListener("change", update);
+  $("pdfBtn").disabled = false;
+  $("pdfBtn").addEventListener("click", openPdfDialog);
+  $("pdfGo").addEventListener("click", startPdfExport);
+  $("pdfCancel").addEventListener("click", () => $("pdfDialog").close());
+  $("pdfAll").addEventListener("click", () => { $("pdfSections").querySelectorAll("input").forEach((i) => { i.checked = true; }); $("pdfGo").disabled = false; });
   let r; addEventListener("resize", () => { clearTimeout(r); r = setTimeout(update, 200); });
   update();
 }

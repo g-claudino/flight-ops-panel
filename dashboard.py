@@ -15,6 +15,7 @@ import pandas as pd
 import streamlit as st
 
 from panel.data import CONFIDENCE_ORDER, UNKNOWN, Filters, data_signature, load_all
+from panel.report import SECTIONS, ChartItem, ReportContent, TableItem, build_pdf
 
 st.set_page_config(page_title="Flight Ops Panel", page_icon="✈️", layout="wide")
 
@@ -70,9 +71,11 @@ def period_axis(n_periods: int) -> alt.Scale:
     return alt.Scale(paddingInner=0.3, paddingOuter=0.2)
 
 
-def show_bars(chart: alt.Chart, n_groups: int, px_per_group: int = 200) -> None:
+def show_bars(chart: alt.Chart, n_groups: int, px_per_group: int = 200, key: str = "", title: str = "") -> None:
     """Keep bars thin when only a few groups are shown: cap the chart width
     instead of stretching a handful of bars across the page."""
+    if key:
+        REPORT.charts[key] = ChartItem(title, chart, n_groups=n_groups, px_per_group=px_per_group)
     if n_groups * px_per_group < 900:
         st.altair_chart(chart.properties(width=max(n_groups * px_per_group, 240)), width="content")
     else:
@@ -99,6 +102,7 @@ aircraft = data.aircraft
 
 # ---------------------------------------------------------------- filters
 with st.sidebar:
+    pdf_slot = st.container()  # PDF export, filled at the end once every section has been built
     st.header("Filters")
     first_day, last_day = time_range[0].date(), time_range[1].date()
     period = st.date_input("Period (UTC)", value=(first_day, last_day), min_value=first_day, max_value=last_day)
@@ -192,8 +196,10 @@ c = st.columns(4)
 c[0].metric("Takeoffs", f"{len(takeoffs):,}")
 c[1].metric("Landings", f"{len(landings):,}")
 if len(pairs):
-    c[2].metric("Avg flight duration", fmt_duration(pairs["duration_min"].mean()),
-                help=f"Takeoff → landing, from {len(pairs)} flight(s) where both were observed.")
+    few = f" (only {len(pairs)} flight{'s' if len(pairs) > 1 else ''})" if len(pairs) < 10 else ""
+    c[2].metric(f"Avg flight duration{few}", fmt_duration(pairs["duration_min"].mean()),
+                help=f"Takeoff → landing, from {len(pairs)} flight(s) where both were observed. "
+                     "Few flights means a short or patchy collection window; treat the average with care.")
 else:
     c[2].metric("Avg flight duration (tracked)", fmt_duration(flights["duration_min"].mean()),
                 help="No flight had both takeoff and landing observed; this is first-to-last sighting "
@@ -220,6 +226,30 @@ st.caption(
     f" · tracked flights: {len(flights):,} (avg {fmt_duration(flights['duration_min'].mean())} first-to-last sighting)"
 )
 
+if len(pairs):
+    dur_kpi = (f"Avg flight duration{few}", fmt_duration(pairs["duration_min"].mean()),
+               f"takeoff -> landing, {len(pairs)} flight(s)")
+else:
+    dur_kpi = ("Avg flight duration (tracked)", fmt_duration(flights["duration_min"].mean()), "first to last sighting")
+REPORT = ReportContent(
+    scope=" · ".join(scope),
+    settings=f"runway confidence >= {min_conf}, strong crosswind >= {threshold} kt, charts grouped by {grain.lower()}.",
+    note=(f"Crosswind averages use runway confidence >= {min_conf} and a METAR. Max crosswind: takeoff "
+          f"{fmt_kt(wind_to['crosswind_kt'].max())}, landing {fmt_kt(wind_ldg['crosswind_kt'].max())}. Model-only icing "
+          f"potential: {len(icing) - len(encounters):,} flight(s). Tracked flights: {len(flights):,} "
+          f"(avg {fmt_duration(flights['duration_min'].mean())} first-to-last sighting)."),
+    kpis=[
+        ("Takeoffs", f"{len(takeoffs):,}", ""),
+        ("Landings", f"{len(landings):,}", ""),
+        dur_kpi,
+        ("Flights with icing encounters", f"{len(encounters):,}", "airborne flights, takeoff/landing not needed"),
+        ("Avg crosswind at takeoff", fmt_kt(wind_to["crosswind_kt"].mean()), f"{len(wind_to)} rated takeoff(s)"),
+        ("Avg crosswind at landing", fmt_kt(wind_ldg["crosswind_kt"].mean()), f"{len(wind_ldg)} rated landing(s)"),
+        (f"Takeoffs with >= {threshold} kt crosswind", share(strong_to, len(wind_to)), f"max {fmt_kt(wind_to['crosswind_kt'].max())}"),
+        (f"Landings with >= {threshold} kt crosswind", share(strong_ldg, len(wind_ldg)), f"max {fmt_kt(wind_ldg['crosswind_kt'].max())}"),
+    ],
+)
+
 tab_time, tab_wind, tab_ice, tab_flights, tab_break = st.tabs(
     ["Over time", "Crosswind", "Icing", "Flight duration", "Breakdown"]
 )
@@ -228,6 +258,7 @@ tab_time, tab_wind, tab_ice, tab_flights, tab_break = st.tabs(
 with tab_time:
     if events.empty and icing.empty:
         st.info("No takeoffs, landings or icing data for these filters.")
+        REPORT.charts["counts"] = ChartItem("Takeoffs and landings", empty="No data for these filters.")
     else:
         ev = events.assign(period=bucket(events["time"], grain), Event=events["event"].map(EVENT_LABEL))
         periods = pd.Series(sorted(pd.concat([ev["period"], bucket(icing["time"], grain)]).unique()))
@@ -246,7 +277,7 @@ with tab_time:
                 color=alt.Color("Event:N", scale=EVENT_SCALE, legend=alt.Legend(orient="top", title=None)),
                 tooltip=["Period", "Event", alt.Tooltip("count:Q", title="Count")],
             ).properties(height=280),
-            len(periods),
+            len(periods), key="counts", title=f"Takeoffs and landings per {grain.lower()}",
         )
 
         wv = wind.assign(period=bucket(wind["time"], grain), Event=wind["event"].map(EVENT_LABEL))
@@ -257,6 +288,7 @@ with tab_time:
             st.subheader("Average crosswind")
             if avg.empty:
                 st.info("No events with a confident runway and a METAR.")
+                REPORT.charts["wind"] = ChartItem("Average crosswind", empty="No events with a confident runway and a METAR.")
             else:
                 base = alt.Chart(avg).encode(
                     x=alt.X("Period:O", title=None, axis=alt.Axis(labelAngle=0)),
@@ -265,13 +297,15 @@ with tab_time:
                     tooltip=["Period", "Event", alt.Tooltip("mean:Q", title="Avg kt", format=".1f"),
                              alt.Tooltip("max:Q", title="Max kt", format=".1f"), alt.Tooltip("size:Q", title="Events")],
                 )
-                st.altair_chart((base.mark_line(strokeWidth=2) + base.mark_point(size=64, filled=True))
-                                .properties(height=240), width="stretch")
+                wind_chart = (base.mark_line(strokeWidth=2) + base.mark_point(size=64, filled=True)).properties(height=240)
+                REPORT.charts["wind"] = ChartItem("Average crosswind", wind_chart)
+                st.altair_chart(wind_chart, width="stretch")
         with right:
             st.subheader("Icing encounters")
             ic = encounters.assign(period=bucket(encounters["time"], grain)) if len(encounters) else None
             if ic is None or ic.empty:
                 st.info("No icing encounters for these filters.")
+                REPORT.charts["ice"] = ChartItem("Icing encounters", empty="No icing encounters for these filters.")
             else:
                 per = ic.groupby("period").size().rename("Flights").reset_index()
                 per["Period"] = period_label(per["period"], grain)
@@ -281,7 +315,7 @@ with tab_time:
                         y=alt.Y("Flights:Q", title="Flights"),
                         tooltip=["Period", "Flights"],
                     ).properties(height=240),
-                    len(per), 120,
+                    len(per), 120, key="ice", title="Icing encounters",
                 )
         with st.expander("Table view"):
             st.dataframe(counts.pivot_table(index="Period", columns="Event", values="count"), width="stretch")
@@ -290,6 +324,7 @@ with tab_time:
 with tab_wind:
     if wind.empty:
         st.info("No takeoffs/landings with a confidently identified runway and a METAR for these filters.")
+        REPORT.charts["dist"] = ChartItem("Crosswind distribution", empty="No rated takeoffs/landings for these filters.")
     else:
         dist = (
             wind.assign(Event=wind["event"].map(EVENT_LABEL))
@@ -307,7 +342,7 @@ with tab_wind:
                 tooltip=["Event", alt.Tooltip("crosswind_category:N", title="Crosswind"),
                          alt.Tooltip("n:Q", title="Events"), alt.Tooltip("share:Q", title="Share", format=".0%")],
             ).properties(height=260),
-            dist["crosswind_category"].nunique(), 180,
+            dist["crosswind_category"].nunique(), 180, key="dist", title="Crosswind distribution",
         )
 
         st.subheader("By airport")
@@ -321,11 +356,12 @@ with tab_wind:
             "mean takeoff": "Avg xwind TO (kt)", "mean landing": "Avg xwind LDG (kt)",
             "max takeoff": "Max xwind TO (kt)", "max landing": "Max xwind LDG (kt)",
         }).reset_index().rename(columns={"airport_ident": "Airport", "airport_name": "Name", "airport_country": "Country"})
+        REPORT.tables["airports"] = TableItem("Crosswind by airport", by_airport.round(1))
         st.dataframe(by_airport.round(1), width="stretch", hide_index=True)
 
         st.subheader("Strongest crosswinds")
         top = with_aircraft(wind.sort_values("crosswind_kt", ascending=False).head(100), aircraft)
-        st.dataframe(
+        strongest = (
             top.assign(Event=top["event"].map(EVENT_LABEL), Time=top["time"].dt.strftime("%Y-%m-%d %H:%M"))[[
                 "Time", "Event", "callsign", "registration", "typecode", "airport_ident", "runway",
                 "wdir", "wspd", "wgst", "crosswind_kt", "crosswind_from", "gust_crosswind_kt", "headwind_kt",
@@ -335,9 +371,10 @@ with tab_wind:
                 "runway": "Runway", "wdir": "Wind dir", "wspd": "Wind kt", "wgst": "Gust kt",
                 "crosswind_kt": "Crosswind kt", "crosswind_from": "From", "gust_crosswind_kt": "Gust xwind kt",
                 "headwind_kt": "Headwind kt", "runway_confidence": "Runway conf.", "rawOb": "METAR",
-            }),
-            width="stretch", hide_index=True,
+            })
         )
+        REPORT.tables["strong"] = TableItem("Strongest crosswinds", strongest.drop(columns="METAR"))
+        st.dataframe(strongest, width="stretch", hide_index=True)
         st.caption("Headwind below zero is a tailwind. Crosswind uses the METAR's 2/10-minute mean wind; "
                    "gust crosswind uses the reported gust.")
 
@@ -352,9 +389,16 @@ with tab_ice:
         c[2].metric("Likely filed the report", f"{icing['possible_pirep_reporter'].fillna(False).astype(bool).sum():,}")
         c[3].metric("Model potential only", f"{len(icing) - len(encounters):,}")
         show_model = st.toggle("Include model-only icing potential", value=False)
+        REPORT.ice_title = "Icing (including model-only potential)" if show_model else "Icing encounters"
+        REPORT.ice_line = (
+            f"Encounters (reports/advisories): {len(encounters):,} | near an icing pilot report: "
+            f"{(icing['n_icing_pireps_nearby'] > 0).sum():,} | likely filed the report: "
+            f"{icing['possible_pirep_reporter'].fillna(False).astype(bool).sum():,} | model potential only: "
+            f"{len(icing) - len(encounters):,}"
+        )
         table = icing if show_model else encounters
         table = with_aircraft(table.sort_values(["max_severity_rank", "n_icing_pireps_nearby"], ascending=False), aircraft)
-        st.dataframe(
+        ice_table = (
             table.assign(
                 Severity=table["max_severity_rank"].map(SEVERITY),
                 Time=table["time"].dt.strftime("%Y-%m-%d %H:%M"),
@@ -367,9 +411,10 @@ with tab_ice:
                 "operator": "Operator", "sources": "Evidence", "n_advisory_areas": "Icing areas crossed",
                 "n_icing_pireps_nearby": "Icing PIREPs nearby", "possible_pirep_reporter": "Likely reporter",
                 "model_minutes_in_icing": "Model icing (min)", "min_alt_ft": "Min alt (ft)", "max_alt_ft": "Max alt (ft)",
-            }),
-            width="stretch", hide_index=True,
+            })
         )
+        REPORT.tables["ice"] = TableItem("Icing", ice_table, limit=40)
+        st.dataframe(ice_table, width="stretch", hide_index=True)
         st.caption("ADS-B cannot show ice accretion: these flights flew through airspace where icing was "
                    "forecast or reported. Details per evidence item: data/icing/icing_exposures_DATE.csv.")
 
@@ -379,19 +424,24 @@ with tab_flights:
         st.info("No flight had both its takeoff and landing observed for these filters. "
                 f"Tracked flights (first to last sighting): {len(flights):,}, "
                 f"average {fmt_duration(flights['duration_min'].mean())}.")
+        REPORT.charts["dur"] = ChartItem("Flight duration (takeoff -> landing)",
+                                         empty="No flight had both its takeoff and landing observed.")
+        REPORT.dur_note = (f"Tracked flights (first to last sighting): {len(flights):,}, "
+                           f"average {fmt_duration(flights['duration_min'].mean())}.")
     else:
         left, right = st.columns([3, 2])
         with left:
             st.subheader("Flight duration (takeoff → landing)")
-            st.altair_chart(
+            dur_chart = (
                 alt.Chart(pairs).mark_bar(cornerRadiusTopLeft=4, cornerRadiusTopRight=4, color=EVENT_COLORS[0]).encode(
                     x=alt.X("duration_min:Q", bin=alt.Bin(maxbins=30), title="Minutes"),
                     y=alt.Y("count():Q", title="Flights"),
                     tooltip=[alt.Tooltip("duration_min:Q", bin=alt.Bin(maxbins=30), title="Minutes"),
                              alt.Tooltip("count():Q", title="Flights")],
-                ).properties(height=260),
-                width="stretch",
+                ).properties(height=260)
             )
+            REPORT.charts["dur"] = ChartItem("Flight duration (takeoff -> landing)", dur_chart)
+            st.altair_chart(dur_chart, width="stretch")
         with right:
             st.subheader("Routes")
             routes = (
@@ -399,10 +449,12 @@ with tab_flights:
                 .reset_index().sort_values("size", ascending=False)
                 .rename(columns={"from_airport": "From", "to_airport": "To", "size": "Flights", "mean": "Avg min"})
             )
+            REPORT.tables["routes"] = TableItem("Routes (takeoff -> landing)", routes.round(1))
             st.dataframe(routes.round(1), width="stretch", hide_index=True, height=260)
-        st.caption(f"{len(pairs)} flight(s) with both takeoff and landing observed. Tracked flights "
-                   f"(first to last sighting, includes partial coverage): {len(flights):,}, "
-                   f"average {fmt_duration(flights['duration_min'].mean())}.")
+        REPORT.dur_note = (f"{len(pairs)} flight(s) with both takeoff and landing observed. Tracked flights "
+                           f"(first to last sighting, includes partial coverage): {len(flights):,}, "
+                           f"average {fmt_duration(flights['duration_min'].mean())}.")
+        st.caption(REPORT.dur_note)
 
 # ---------------------------------------------------------------- breakdown
 with tab_break:
@@ -437,6 +489,26 @@ with tab_break:
     table = pd.concat(parts, axis=1)
     table = table.fillna({c: 0 for c in table.columns if not c.startswith(("Avg",))})
     table = table.sort_values("Takeoffs", ascending=False) if "Takeoffs" in table else table
-    st.dataframe(table.round(1).reset_index().rename(columns={dim: dim_name}), width="stretch", hide_index=True)
+    breakdown = table.round(1).reset_index().rename(columns={dim: dim_name})
+    REPORT.breakdown_title = f"Breakdown by {dim_name.replace(' (takeoffs/landings only)', '')}"
+    REPORT.tables["break"] = TableItem(REPORT.breakdown_title, breakdown, limit=30)
+    st.dataframe(breakdown, width="stretch", hide_index=True)
     if dim == "airport_ident":
         st.caption("Icing and duration are per flight, not per airport, so they're left out here.")
+
+# ---------------------------------------------------------------- PDF export
+with pdf_slot:
+    with st.popover("Export PDF report", icon=":material/picture_as_pdf:", width="stretch"):
+        st.markdown("**Sections to include**")
+        st.caption("Uses the filters currently applied. Title, filters and data sources are always included.")
+        chosen = [key for key, (label, hint) in SECTIONS.items()
+                  if st.checkbox(f"**{label}** · {hint}", value=True, key=f"pdf_section_{key}")]
+        report, picked_sections = REPORT, list(chosen)
+        st.download_button(
+            "Download PDF", type="primary", icon=":material/download:", width="stretch",
+            data=lambda: build_pdf(report, picked_sections),
+            file_name=f"flight-ops-report_{start_day}_{end_day}.pdf", mime="application/pdf",
+            disabled=not chosen, on_click="ignore",
+        )
+        if not chosen:
+            st.caption("Pick at least one section.")

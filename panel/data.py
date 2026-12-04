@@ -61,7 +61,8 @@ def load_events() -> pd.DataFrame:
     df = df.reindex(columns=EVENT_COLUMNS)
     df["time"] = _utc(df["est_time_utc"])
     df["airport_country"] = df["airport_country"].fillna(UNKNOWN)
-    df["wdir"] = df["wdir"].astype("string")  # degrees or "VRB"
+    wdir = df["wdir"].astype("string")  # degrees or "VRB"
+    df["wdir"] = wdir.str.replace(r"\.0$", "", regex=True)
     return df.drop_duplicates(["event", "icao24", "est_time_utc"]).sort_values("time").reset_index(drop=True)
 
 
