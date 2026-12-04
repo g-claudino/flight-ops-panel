@@ -33,6 +33,7 @@ GAIRMET_HALF_WINDOW_S = 90 * 60  # each G-AIRMET snapshot represents +-1.5 h
 PIREP_WINDOW = dt.timedelta(hours=3)
 PIREP_MIN_WINDOW = dt.timedelta(minutes=5)
 NO_ICING = {"", "NEG", "NEGCLR", "NONE"}
+US_BBOX = "24,-126,50,-66"  # lat_min,lon_min,lat_max,lon_max: contiguous US
 
 SEVERITY_RANK = {"TRC": 1, "LGT": 2, "LGT-MOD": 3, "MOD": 4, "MOD-SEV": 5, "SEV": 6, "HVY": 6, "EXTRM": 6}
 
@@ -78,15 +79,22 @@ def _dedupe(records: list[dict], keys: tuple[str, ...]) -> list[dict]:
     return list(seen.values())
 
 
-def _fetch_pireps(client: AwcClient, start: dt.datetime, end: dt.datetime) -> list[dict]:
-    """PIREPs in (start, end], splitting the window while a response hits the cap."""
+def _fetch_pireps(client: AwcClient, start: dt.datetime, end: dt.datetime,
+                  bbox: str = "-90,-180,90,180", inten: Optional[str] = "lgt") -> list[dict]:
+    """PIREPs in (start, end], splitting the window while a response hits the cap.
+
+    inten="lgt" keeps only reports with at least light icing or turbulence
+    (~5 % of all PIREPs/AIREPs; trace-only icing reports are dropped).
+    inten=None returns every report, which is needed to find the "negative"
+    (no icing) reports used to verify icing forecasts."""
     hours = (end - start).total_seconds() / 3600
-    # inten=lgt keeps only reports with at least light icing or turbulence
-    # (~5 % of all PIREPs/AIREPs); trace-only icing reports are dropped.
-    records = client.get("pirep", bbox="-90,-180,90,180", inten="lgt", age=round(hours, 4), date=_iso(end))
+    params = {"bbox": bbox, "age": round(hours, 4), "date": _iso(end)}
+    if inten:
+        params["inten"] = inten
+    records = client.get("pirep", **params)
     if len(records) >= MAX_ENTRIES and end - start > PIREP_MIN_WINDOW:
         mid = start + (end - start) / 2
-        return _fetch_pireps(client, start, mid) + _fetch_pireps(client, mid, end)
+        return (_fetch_pireps(client, start, mid, bbox, inten) + _fetch_pireps(client, mid, end, bbox, inten))
     if len(records) >= MAX_ENTRIES:
         log.warning("PIREP window ending %s hit the %d cap; some reports may be missing", end, MAX_ENTRIES)
     return records
@@ -94,6 +102,23 @@ def _fetch_pireps(client: AwcClient, start: dt.datetime, end: dt.datetime) -> li
 
 def _has_icing(pirep: dict) -> bool:
     return any((pirep.get(k) or "").upper() not in NO_ICING for k in ("icgInt1", "icgInt2"))
+
+
+def _is_negative(pirep: dict) -> bool:
+    """Explicit "no icing" report (icing field present and NEG)."""
+    return (pirep.get("icgInt1") or "").upper().startswith("NEG") and not _has_icing(pirep)
+
+
+def _fetch_negative_pireps(client: AwcClient, start: dt.datetime, end: dt.datetime) -> tuple[list[dict], int]:
+    """All "no icing" PIREPs over the contiguous US (where G-AIRMETs apply)."""
+    found, scanned, t = [], 0, start
+    while t < end:
+        window_end = min(t + PIREP_WINDOW, end)
+        batch = _fetch_pireps(client, t, window_end, bbox=US_BBOX, inten=None)
+        scanned += len(batch)
+        found += [p for p in batch if _is_negative(p)]
+        t = window_end
+    return _dedupe(found, ("obsTime", "lat", "lon", "fltLvl", "rawOb")), scanned
 
 
 def fetch_day(day: dt.date, refresh: bool = False) -> dict:
@@ -108,10 +133,15 @@ def fetch_day(day: dt.date, refresh: bool = False) -> dict:
         data = json.loads(cache.read_text())
         fetched_at = dt.datetime.fromisoformat(data.get("fetched_at", "1970-01-01T00:00:00Z").replace("Z", "+00:00"))
         if data.get("complete") or now - start > RETENTION or now - fetched_at < CACHE_FRESH_FOR:
+            if "pirep_neg" not in data and now - start <= RETENTION:
+                # cache from before negative reports were collected: add them
+                data["pirep_neg"], data["pireps_neg_scanned"] = _fetch_negative_pireps(AwcClient(), start, end)
+                cache.write_text(json.dumps(data))
+                log.info("Added %d negative icing PIREP(s) to %s", len(data["pirep_neg"]), cache)
             return data
     if now - start > RETENTION:
         log.warning("%s is older than NOAA's 15-day retention and not cached; no icing reports available", day)
-        return {"isigmet": [], "airsigmet": [], "gairmet": [], "pirep": [], "complete": False}
+        return {"isigmet": [], "airsigmet": [], "gairmet": [], "pirep": [], "pirep_neg": [], "complete": False}
 
     client = AwcClient()
     isigmets, airsigmets = [], []
@@ -138,6 +168,7 @@ def fetch_day(day: dt.date, refresh: bool = False) -> dict:
         t = window_end
     n_all = len(pireps)
     pireps = _dedupe([p for p in pireps if _has_icing(p)], ("obsTime", "lat", "lon", "fltLvl", "rawOb"))
+    pirep_neg, n_neg_scanned = _fetch_negative_pireps(client, start, end)
 
     data = {
         "isigmet": isigmets,
@@ -145,14 +176,16 @@ def fetch_day(day: dt.date, refresh: bool = False) -> dict:
         "gairmet": gairmets,
         "pirep": pireps,
         "pireps_scanned": n_all,
+        "pirep_neg": pirep_neg,
+        "pireps_neg_scanned": n_neg_scanned,
         "complete": end >= start + dt.timedelta(days=1),
         "fetched_at": _iso(now),
     }
     cache.write_text(json.dumps(data))
     log.info(
         "Icing wx for %s: %d intl SIGMET(s), %d US SIGMET/AIRMET(s), %d G-AIRMET area(s), "
-        "%d icing PIREP(s) out of %d -> %s",
-        day, len(isigmets), len(airsigmets), len(gairmets), len(pireps), n_all, cache,
+        "%d icing PIREP(s) out of %d, %d negative (US) -> %s",
+        day, len(isigmets), len(airsigmets), len(gairmets), len(pireps), n_all, len(pirep_neg), cache,
     )
     return data
 

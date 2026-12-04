@@ -4,6 +4,7 @@
   1. rebuild takeoffs + landings from raw snapshots (extract_events.py)
   2. crosswind at takeoff and landing (analyze_crosswind.py)
   3. icing exposure along trajectories (analyze_icing.py)
+  4. forecast vs observed icing: advisories scored against PIREPs (verify_icing.py)
 
 Run it for each finished day, within 15 days (NOAA's METAR/PIREP
 retention), e.g. from cron shortly after midnight UTC:
@@ -24,6 +25,7 @@ from crosswind_analysis.airports import load_reference
 from crosswind_analysis.pipeline import run as run_crosswind
 from extract_events import extract
 from icing_analysis.pipeline import run as run_icing
+from icing_analysis.verification import verify_day
 
 log = logging.getLogger("build_day")
 
@@ -63,6 +65,8 @@ def main() -> None:
     if has_raw and not args.no_icing:
         _, summary, _ = run_icing(day, use_model=not args.no_model)
         log.info("Icing: %d flight(s) with evidence", len(summary))
+    if not args.no_icing:
+        verify_day(day, use_model=not args.no_model)
     log.info("Done. Open the panel with: streamlit run dashboard.py")
 
 

@@ -111,6 +111,7 @@ th[aria-sort="descending"]::after { content: " ▼"; font-size: 10px; }
 .warn { background: var(--warn-bg); color: var(--warn-ink); border-radius: 8px; padding: 10px 12px; font-size: 13px; }
 footer { color: var(--text-muted); font-size: 12px; padding: 0 24px 30px; }
 footer a, .note a { color: inherit; }
+h3.sect { font-size: 17px; margin: 22px 0 10px; }
 .toggle { display: flex; gap: 8px; align-items: center; font-size: 13px; margin: 4px 0 10px; }
 @media (max-width: 900px) {
   .layout { grid-template-columns: 1fr; padding: 8px 16px 32px; }
@@ -191,6 +192,13 @@ footer a, .note a { color: inherit; }
       <div class="card"><h3>By airport</h3><div id="tblAirports"></div></div>
       <div class="card"><h3>Strongest crosswinds</h3><div id="tblStrong"></div>
         <p class="note">Headwind below zero is a tailwind. Crosswind uses the METAR's mean wind; gust crosswind uses the reported gust.</p></div>
+      <h3 class="sect">Compared with the maximum demonstrated crosswind</h3>
+      <div class="kpis" id="refKpis"></div>
+      <div class="card"><h3>Average crosswind as % of maximum demonstrated, by type</h3><div class="chart" id="chartRef"></div></div>
+      <div class="card"><h3>Highest crosswind relative to the type's maximum demonstrated</h3><div id="tblRef"></div>
+        <p class="note">Reference values are maximum demonstrated crosswinds (or Boeing guidelines where no demonstrated value is published),
+        dry runway, compiled from secondary sources and stored in <code>crosswind_analysis/max_demonstrated_crosswind.csv</code>; check them against the AFM/FCOM.
+        When the reference includes gusts, the gust crosswind is compared. Not an operating limit.</p></div>
     </section>
 
     <section class="panel" data-panel="ice" hidden>
@@ -198,6 +206,11 @@ footer a, .note a { color: inherit; }
       <label class="toggle"><input type="checkbox" id="showModel"> Include model-only icing potential</label>
       <div class="card"><div id="tblIce"></div>
         <p class="note">ADS-B cannot show ice accretion: these flights flew through airspace where icing was forecast or reported (icing SIGMET/AIRMET areas, pilot reports) or, for the model, where supercooled near-saturated air was likely.</p></div>
+      <div class="card"><h3>Forecast vs observed icing (pilot reports)</h3><div id="tblVerif"></div>
+        <p class="note">All pilot reports in the period; aircraft filters don't apply. <b>PODy</b>: share of icing reports (light or worse) inside a valid
+        advisory at their level. <b>PODn</b>: share of no-icing reports outside every advisory. <b>TSS</b> = PODy + PODn − 1.
+        <b>Covered %</b>: share of the contiguous-US area / airspace (surface–FL300) inside the product, time-averaged; a product covering
+        everything would score PODy = 1, so read PODy together with coverage. Method after Brown et al. (1997), <i>Weather and Forecasting</i> 12, 890–914.</p></div>
     </section>
 
     <section class="panel" data-panel="dur" hidden>
@@ -269,7 +282,8 @@ async function loadDays(days) {
     S.dayCache.set(d, Object.fromEntries(Object.entries(raw).map(([k, v]) => [k, toObjects(v)])));
   }));
   const pick = (k) => days.flatMap((d) => S.dayCache.get(d)[k]);
-  return {events: pick("events"), pairs: pick("pairs"), flights: pick("flights"), icing: pick("icing")};
+  const verif = days.flatMap((d) => (S.dayCache.get(d).verif || []).map((r) => ({...r, day: d})));
+  return {events: pick("events"), pairs: pick("pairs"), flights: pick("flights"), icing: pick("icing"), verif};
 }
 
 // ------------------------------------------------------------ helpers
@@ -295,6 +309,15 @@ function bucket(t, grain) {
 }
 const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 const label = {takeoff: "Takeoff", landing: "Landing"};
+// Crosswind compared with the type's maximum demonstrated value (same rules as panel/data.py).
+function withRef(e) {
+  const r = (S.index.crosswind_ref || {})[aircraftInfo(e.icao24).type];
+  if (!r || e.xw == null) return null;
+  const [family, toKt, ldKt, gust, kind, conf] = r;
+  const ref = e.event === "takeoff" ? toKt : ldKt;
+  const used = gust === "yes" && e.gxw != null ? Math.max(e.gxw, e.xw) : e.xw;
+  return {...e, type: aircraftInfo(e.icao24).type, family, ref, used, pct: Math.round((1000 * used) / ref) / 10, kind, gust, conf};
+}
 function aircraftInfo(icao) { return S.aircraft.get(icao) || {icao24: icao, reg: null, manufacturer: UNKNOWN, type: UNKNOWN, model: null, operator: null, country: UNKNOWN, label: `? · ? · ${icao}`}; }
 function groupBy(rows, keyFn) {
   const m = new Map();
@@ -517,7 +540,7 @@ async function update() {
               charts: {}, tables: {}, iceKpis: [], durNote: "", showModel: $("showModel").checked,
               dimLabel: $("dim").selectedOptions[0].textContent};
 
-  renderTime(ctx); renderWind(ctx); renderIce(ctx); renderDur(ctx); renderBreak(ctx);
+  renderTime(ctx); renderWind(ctx); renderIce(ctx); renderVerif(all.verif); renderDur(ctx); renderBreak(ctx);
 }
 
 function renderTime({f, events, wind, encounters, icing}) {
@@ -615,6 +638,56 @@ function renderWind({f, wind}) {
     {key: "gxw", label: "Gust xwind kt", num: true, fmt: n1}, {key: "hw", label: "Headwind kt", num: true, fmt: n1},
     {key: "conf", label: "Runway conf."}, {key: "metar", label: "METAR", wrap: true},
   ], strong);
+  renderRef(wind);
+}
+
+function renderRef(wind) {
+  const rated = wind.map(withRef).filter(Boolean);
+  if (S.report) S.report.refKpis = [];
+  if (!rated.length) {
+    $("refKpis").innerHTML = "";
+    emptyChart("chartRef", "None of these events is by an aircraft type in the reference table.");
+    table("tblRef", [], []);
+    return;
+  }
+  const pcts = rated.map((r) => r.pct).sort((a, b) => a - b);
+  const k = [
+    ["Events with a reference", `${rated.length}`],
+    ["Median % of reference", `${Math.round(pcts[Math.floor(pcts.length / 2)])}%`],
+    ["Highest % of reference", `${Math.round(pcts[pcts.length - 1])}%`],
+    ["Events ≥ 50% of reference", `${pcts.filter((p) => p >= 50).length}`],
+  ];
+  if (S.report) S.report.refKpis = k;
+  $("refKpis").innerHTML = k.map(([a, b]) => `<div class="kpi"><div class="k">${esc(a)}</div><div class="v">${esc(b)}</div></div>`).join("");
+  const byType = [...groupBy(rated, (r) => `${r.type}|${r.event}`)].map(([key, rs]) => {
+    const [type, ev] = key.split("|");
+    return {Type: type, Family: rs[0].family, Event: label[ev], Avg: +mean(rs.map((r) => r.pct)).toFixed(1), Max: max(rs.map((r) => r.pct)), Events: rs.length};
+  });
+  const maxByType = new Map();
+  byType.forEach((r) => maxByType.set(r.Type, Math.max(maxByType.get(r.Type) || 0, r.Max)));
+  const order = [...maxByType].sort((a, b) => b[1] - a[1]).map(([t]) => t);
+  draw("chartRef", {
+    data: {values: byType}, height: Math.max(120, 34 * order.length),
+    mark: {type: "bar", cornerRadiusTopRight: 4, cornerRadiusBottomRight: 4},
+    encoding: {
+      y: {field: "Type", type: "nominal", sort: order, title: null},
+      yOffset: {field: "Event", sort: ["Takeoff", "Landing"]},
+      x: {field: "Avg", type: "quantitative", title: "Average crosswind, % of maximum demonstrated", scale: {domainMin: 0}},
+      color: {field: "Event", type: "nominal", scale: eventScale(), sort: ["Takeoff", "Landing"]},
+      tooltip: [{field: "Type"}, {field: "Family"}, {field: "Event"}, {field: "Avg", title: "Avg %", format: ".0f"},
+                {field: "Max", title: "Max %", format: ".0f"}, {field: "Events"}],
+    },
+  });
+  const rows = rated.sort((a, b) => b.pct - a.pct).slice(0, 200).map((r) => ({...r, time: fmtTime(r.t), ev: label[r.event], reg: aircraftInfo(r.icao24).reg}));
+  const n1 = (v) => fmtNum(v, 1);
+  table("tblRef", [
+    {key: "time", label: "Time (UTC)"}, {key: "ev", label: "Event"}, {key: "callsign", label: "Callsign"}, {key: "reg", label: "Reg."},
+    {key: "type", label: "Type"}, {key: "airport", label: "Airport"}, {key: "runway", label: "Runway"},
+    {key: "wdir", label: "Wind dir"}, {key: "wspd", label: "Wind kt", num: true}, {key: "wgst", label: "Gust kt", num: true},
+    {key: "used", label: "Crosswind used (kt)", num: true, fmt: n1}, {key: "ref", label: "Reference (kt)", num: true},
+    {key: "pct", label: "% of reference", num: true, fmt: n1}, {key: "kind", label: "Reference type"},
+    {key: "gust", label: "Gusts incl."}, {key: "conf", label: "Ref. confidence"},
+  ], rows);
 }
 
 function renderIce({icing, encounters}) {
@@ -638,6 +711,34 @@ function renderIce({icing, encounters}) {
     {key: "reporter", label: "Likely reporter", fmt: (v) => (v ? "yes" : "")},
     {key: "model_min", label: "Model icing (min)", num: true, fmt: (v) => fmtNum(v, 1)},
     {key: "min_alt", label: "Min alt (ft)", num: true}, {key: "max_alt", label: "Max alt (ft)", num: true},
+  ], rows);
+}
+
+const VERIF_COUNTS = ["n_yes", "hit_yes", "n_mod", "hit_mod", "n_no", "correct_no"];
+function renderVerif(verif) {
+  const by = new Map();
+  for (const r of verif) {
+    if (!by.has(r.product)) by.set(r.product, {product: r.product, days: new Set(), area: [], vol: [], ...Object.fromEntries(VERIF_COUNTS.map((c) => [c, 0]))});
+    const a = by.get(r.product);
+    a.days.add(r.day);
+    VERIF_COUNTS.forEach((c) => { a[c] += r[c] || 0; });
+    if (r.area_pct != null) a.area.push(r.area_pct);
+    if (r.volume_pct != null) a.vol.push(r.volume_pct);
+  }
+  const ratio = (a, b) => (b ? a / b : null);
+  const rows = [...by.values()].map((a) => {
+    const podY = ratio(a.hit_yes, a.n_yes), podN = ratio(a.correct_no, a.n_no);
+    return {product: a.product, days: a.days.size, n_yes: a.n_yes, podY, n_mod: a.n_mod, podM: ratio(a.hit_mod, a.n_mod),
+            n_no: a.n_no, podN, tss: podY != null && podN != null ? podY + podN - 1 : null, area: mean(a.area), vol: mean(a.vol)};
+  });
+  const f2 = (v) => (v == null ? "" : v.toFixed(2)), f1 = (v) => (v == null ? "" : v.toFixed(1));
+  table("tblVerif", [
+    {key: "product", label: "Product"}, {key: "days", label: "Days", num: true},
+    {key: "n_yes", label: "Icing reports", num: true}, {key: "podY", label: "PODy", num: true, fmt: f2},
+    {key: "n_mod", label: "MOD+ reports", num: true}, {key: "podM", label: "PODy MOD+", num: true, fmt: f2},
+    {key: "n_no", label: "No-icing reports", num: true}, {key: "podN", label: "PODn", num: true, fmt: f2},
+    {key: "tss", label: "TSS", num: true, fmt: f2}, {key: "area", label: "Area covered %", num: true, fmt: f1},
+    {key: "vol", label: "Airspace covered %", num: true, fmt: f1},
   ], rows);
 }
 
@@ -879,11 +980,23 @@ async function exportPdf(sections) {
       tbl("tblAirports", "Crosswind by airport", 25);
       tbl("tblStrong", "Strongest crosswinds", 25, {skip: ["metar"]});
       para("Headwind below zero is a tailwind. Crosswind uses the METAR's mean wind; gust crosswind uses the reported gust.", 7.5);
+      if (R.refKpis && R.refKpis.length) {
+        heading("Compared with the maximum demonstrated crosswind");
+        para(R.refKpis.map(([k, v]) => `${k}: ${v}`).join(" | "));
+      }
+      placeRow(await prepRow(["chartRef"], CW));
+      tbl("tblRef", "Highest crosswind relative to the type's maximum demonstrated", 25);
+      para("Reference values: maximum demonstrated crosswind (or Boeing guideline where none is published), dry runway, from " +
+           "secondary sources; check against the AFM/FCOM. With gust-inclusive references the gust crosswind is compared. Not an operating limit.", 7.5);
     }
     if (want.has("ice")) {
       section(R.showModel ? "Icing (including model-only potential)" : "Icing encounters");
       para(R.iceKpis.map(([k, v]) => `${k}: ${v}`).join(" | "));
       tbl("tblIce", "", 40);
+      tbl("tblVerif", "Forecast vs observed icing (pilot reports)", 10);
+      para("All pilot reports in the period (aircraft filters don't apply). PODy = share of icing reports inside a valid advisory at " +
+           "their level; PODn = share of no-icing reports outside; TSS = PODy + PODn - 1; covered % = share of the contiguous-US " +
+           "area/airspace inside the product. Method after Brown et al. (1997), Weather and Forecasting 12, 890-914.", 7.5);
     }
     if (want.has("dur")) {
       const first = await prepRow(["chartDur"], half);

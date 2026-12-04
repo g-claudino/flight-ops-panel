@@ -22,7 +22,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from panel.data import load_all
+from panel.data import CROSSWIND_REFERENCE, load_all
 
 SITE_DATA = Path(__file__).resolve().parent / "docs" / "data"
 
@@ -60,7 +60,8 @@ def main() -> None:
     for df in (events, pairs, flights, icing):  # don't publish the tz-aware originals
         df.drop(columns=[c for c in ("time", "landing_time") if c in df], inplace=True)
 
-    days = sorted(set(events["day"]) | set(pairs["day"]) | set(flights["day"]) | set(icing["day"]))
+    verif = data.verification.drop(columns="time") if len(data.verification) else pd.DataFrame(columns=["date"])
+    days = sorted(set(events["day"]) | set(pairs["day"]) | set(flights["day"]) | set(icing["day"]) | set(verif["date"]))
     if args.last_days:
         days = days[-args.last_days:]
 
@@ -90,6 +91,10 @@ def main() -> None:
                 "n_icing_pireps_nearby": "n_pireps", "possible_pirep_reporter": "reporter",
                 "model_minutes_in_icing": "model_min", "min_alt_ft": "min_alt", "max_alt_ft": "max_alt",
             }),
+            "verif": _table(verif[verif["date"] == day], {
+                c: c for c in ("product", "n_yes", "hit_yes", "n_mod", "hit_mod", "n_no", "correct_no",
+                               "area_pct", "volume_pct")
+            }),
         }
         (SITE_DATA / f"day-{day}.json").write_text(json.dumps(payload, separators=(",", ":")))
 
@@ -108,6 +113,10 @@ def main() -> None:
             "model": "model", "operator": "operator", "origin_country": "country",
         }),
         "airports": {k: [v["airport_name"], v["airport_country"]] for k, v in airports.iterrows()},
+        "crosswind_ref": {
+            r.typecode: [r.family, r.takeoff_kt, r.landing_kt, r.gust_included, r.kind, r.confidence]
+            for r in pd.read_csv(CROSSWIND_REFERENCE).itertuples()
+        },
     }
     (SITE_DATA / "index.json").write_text(json.dumps(index, separators=(",", ":")))
     size_mb = sum(f.stat().st_size for f in SITE_DATA.iterdir()) / 1e6

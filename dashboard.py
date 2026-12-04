@@ -16,6 +16,7 @@ import streamlit as st
 
 from panel.data import CONFIDENCE_ORDER, UNKNOWN, Filters, data_signature, load_all
 from panel.report import SECTIONS, ChartItem, ReportContent, TableItem, build_pdf
+from icing_analysis.verification import COUNT_COLUMNS, scores as verification_scores
 
 st.set_page_config(page_title="Flight Ops Panel", page_icon="✈️", layout="wide")
 
@@ -378,6 +379,57 @@ with tab_wind:
         st.caption("Headwind below zero is a tailwind. Crosswind uses the METAR's 2/10-minute mean wind; "
                    "gust crosswind uses the reported gust.")
 
+        st.subheader("Compared with the maximum demonstrated crosswind")
+        rated = wind[wind["pct_of_ref"].notna()]
+        if rated.empty:
+            st.info("None of these events is by an aircraft type in the reference table "
+                    "(crosswind_analysis/max_demonstrated_crosswind.csv).")
+            REPORT.charts["ref"] = ChartItem("Crosswind as % of maximum demonstrated, by type",
+                                             empty="No events by a type with a reference value.")
+        else:
+            c = st.columns(4)
+            c[0].metric("Events with a reference", f"{len(rated):,}",
+                        help=f"{len(rated) / len(wind):.0%} of rated events; the rest are types not in the table.")
+            c[1].metric("Median % of reference", f"{rated['pct_of_ref'].median():.0f}%")
+            c[2].metric("Highest % of reference", f"{rated['pct_of_ref'].max():.0f}%")
+            c[3].metric("Events ≥ 50% of reference", f"{(rated['pct_of_ref'] >= 50).sum():,}")
+            by_type = (
+                rated.assign(Event=rated["event"].map(EVENT_LABEL))
+                .groupby(["typecode", "ref_family", "Event"])["pct_of_ref"].agg(["mean", "max", "size"]).reset_index()
+                .rename(columns={"typecode": "Type", "ref_family": "Family"})
+            )
+            order = by_type.groupby("Type")["max"].max().sort_values(ascending=False).index.tolist()
+            ref_chart = alt.Chart(by_type).mark_bar(cornerRadiusTopRight=4, cornerRadiusBottomRight=4).encode(
+                y=alt.Y("Type:N", sort=order, title=None),
+                yOffset=alt.YOffset("Event:N", sort=["Takeoff", "Landing"]),
+                x=alt.X("mean:Q", title="Average crosswind, % of maximum demonstrated", scale=alt.Scale(domainMin=0)),
+                color=alt.Color("Event:N", scale=EVENT_SCALE, legend=alt.Legend(orient="top", title=None)),
+                tooltip=["Type", "Family", "Event", alt.Tooltip("mean:Q", title="Avg %", format=".0f"),
+                         alt.Tooltip("max:Q", title="Max %", format=".0f"), alt.Tooltip("size:Q", title="Events")],
+            ).properties(height=max(120, 34 * len(order)))
+            REPORT.charts["ref"] = ChartItem("Average crosswind as % of maximum demonstrated, by type", ref_chart)
+            st.altair_chart(ref_chart, width="stretch")
+            top_ref = with_aircraft(rated.sort_values("pct_of_ref", ascending=False).head(100), aircraft)
+            ref_table = top_ref.assign(
+                Event=top_ref["event"].map(EVENT_LABEL), Time=top_ref["time"].dt.strftime("%Y-%m-%d %H:%M"),
+            )[[
+                "Time", "Event", "callsign", "registration", "typecode", "airport_ident", "runway", "wdir", "wspd",
+                "wgst", "xw_vs_ref_kt", "ref_kt", "pct_of_ref", "ref_kind", "ref_gust_included", "ref_confidence",
+            ]].rename(columns={
+                "callsign": "Callsign", "registration": "Reg.", "typecode": "Type", "airport_ident": "Airport",
+                "runway": "Runway", "wdir": "Wind dir", "wspd": "Wind kt", "wgst": "Gust kt",
+                "xw_vs_ref_kt": "Crosswind used (kt)", "ref_kt": "Reference (kt)", "pct_of_ref": "% of reference",
+                "ref_kind": "Reference type", "ref_gust_included": "Gusts incl.", "ref_confidence": "Ref. confidence",
+            })
+            REPORT.tables["ref"] = TableItem("Highest crosswind relative to the type's maximum demonstrated", ref_table)
+            st.dataframe(ref_table, width="stretch", hide_index=True)
+            st.caption(
+                "Reference values are maximum demonstrated crosswinds (or Boeing guidelines where no demonstrated "
+                "value is published), dry runway, compiled from secondary sources in "
+                "crosswind_analysis/max_demonstrated_crosswind.csv; check them against your AFM/FCOM. When the "
+                "reference includes gusts, the gust crosswind is compared. Not an operating limit."
+            )
+
 # ---------------------------------------------------------------- icing
 with tab_ice:
     if icing.empty:
@@ -417,6 +469,37 @@ with tab_ice:
         st.dataframe(ice_table, width="stretch", hide_index=True)
         st.caption("ADS-B cannot show ice accretion: these flights flew through airspace where icing was "
                    "forecast or reported. Details per evidence item: data/icing/icing_exposures_DATE.csv.")
+
+    st.subheader("Forecast vs observed icing")
+    ver = data.verification
+    ver = ver[(ver["time"] >= filters.start) & (ver["time"] < filters.end)] if len(ver) else ver
+    if ver.empty:
+        st.info("No verified days in this period. `build_day.py` (or `verify_icing.py DATE`) scores the icing "
+                "advisories against pilot reports.")
+        REPORT.tables["verif"] = TableItem("Forecast vs observed icing", pd.DataFrame())
+    else:
+        agg = ver.groupby("product", sort=False).agg(
+            days=("date", "nunique"), **{c: (c, "sum") for c in COUNT_COLUMNS},
+            area_pct=("area_pct", "mean"), volume_pct=("volume_pct", "mean"),
+        ).reset_index()
+        sc = verification_scores(agg)
+        verif = pd.DataFrame({
+            "Product": sc["product"], "Days": sc["days"],
+            "Icing reports": sc["n_yes"], "PODy": sc["PODy"],
+            "MOD+ reports": sc["n_mod"], "PODy MOD+": sc["PODy_mod"],
+            "No-icing reports": sc["n_no"], "PODn": sc["PODn"], "TSS": sc["TSS"],
+            "Area covered %": sc["area_pct"], "Airspace covered %": sc["volume_pct"],
+        }).round(2)
+        REPORT.tables["verif"] = TableItem("Forecast vs observed icing (pilot reports)", verif)
+        st.dataframe(verif, width="stretch", hide_index=True)
+        st.caption(
+            "All pilot reports in the period; aircraft filters don't apply. **PODy**: share of icing reports "
+            "(light or worse) inside a valid advisory at their level. **PODn**: share of no-icing reports outside "
+            "every advisory. **TSS** = PODy + PODn − 1. **Covered %**: share of the contiguous-US area / airspace "
+            "(surface–FL300) inside the product, time-averaged: a product covering everything would score PODy = 1, "
+            "so read PODy together with coverage. Method after Brown et al. (1997), *Weather and Forecasting* 12, "
+            "890–914. The model row applies the −20…0 °C and RH ≥ 85 % rule at each report's position and level."
+        )
 
 # ---------------------------------------------------------------- durations
 with tab_flights:

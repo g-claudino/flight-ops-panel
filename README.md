@@ -131,6 +131,14 @@ python analyze_crosswind.py 2026-12-03 --threshold 15 --min-confidence high
 python analyze_crosswind.py 2026-12-03 --kind landing
 ```
 
+**Compared with the maximum demonstrated crosswind:** the panel divides each
+event's crosswind by its aircraft type's maximum demonstrated crosswind, or by
+Boeing's guideline where no demonstrated value is published, from
+`crosswind_analysis/max_demonstrated_crosswind.csv`. When the reference
+includes gusts, the gust crosswind is used. The values come from secondary
+sources and carry a confidence column, so check them against the AFM/FCOM and
+edit the CSV. They are not operating limits.
+
 Output: `data/crosswind/crosswind_takeoffs_DATE.csv` and
 `crosswind_landings_DATE.csv`. Landings use the same steps; an aircraft last
 seen descending is matched to the airport ahead of it where a 3° glide path
@@ -220,6 +228,32 @@ Caveats:
   location request, capped by `--model-max-locations` (default 1000).
 - Altitudes are barometric and SIGMET levels are flight levels, which is
   consistent above the transition altitude and approximate below it.
+
+### Forecast vs observed icing
+
+```bash
+python verify_icing.py 2026-12-04              # verify one day
+python verify_icing.py 2026-12-01 2026-12-31   # sum already-verified days
+```
+
+This scores icing advisories against pilot reports, following the NCAR/NOAA
+method (Brown et al., 1997, *Weather and Forecasting* 12, 890–914):
+
+- **PODy:** share of icing reports (light or worse) inside a valid advisory
+  at their reported level. **PODy MOD+** counts only moderate-or-greater reports.
+- **PODn:** share of "no icing" (NEG) reports outside every advisory.
+- **TSS** = PODy + PODn − 1.
+- **Area / airspace covered %:** how much of the contiguous US (surface–FL300)
+  the product covered, time-averaged. A product that covered everything would
+  score PODy = 1, so always read PODy together with coverage. Pilots must report
+  icing but rarely report its absence, so the false-alarm ratio can't be
+  estimated from PIREPs.
+
+Products: G-AIRMET, US SIGMET/AIRMET, both combined, international SIGMETs
+(scored with non-US reports), and the Open-Meteo T/RH rule as a baseline.
+`build_day.py` runs this automatically. Results go to
+`data/icing/icing_verification_DATE.csv`, with one row per PIREP in
+`icing_verification_pireps_DATE.csv`.
 
 ---
 

@@ -16,12 +16,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
 
+import numpy as np
 import pandas as pd
 
 from aircraft_tracker.aircraft_db import load_aircraft_db
 from aircraft_tracker.config import DATA_DIR, FLIGHTS_DIR, LANDINGS_DIR, TAKEOFFS_DIR
 
 CROSSWIND_DIR = DATA_DIR / "crosswind"
+CROSSWIND_REFERENCE = Path(__file__).resolve().parent.parent / "crosswind_analysis" / "max_demonstrated_crosswind.csv"
 ICING_DIR = DATA_DIR / "icing"
 PAIR_MAX_HOURS = 20
 UNKNOWN = "(unknown)"
@@ -40,7 +42,7 @@ def data_signature() -> tuple:
     """Changes whenever an input file changes; used as the cache key."""
     files = [
         *CROSSWIND_DIR.glob("crosswind_*s_*.csv"), *FLIGHTS_DIR.glob("flights_*.csv"),
-        *ICING_DIR.glob("icing_flights_*.csv"),
+        *ICING_DIR.glob("icing_flights_*.csv"), *ICING_DIR.glob("icing_verification_2*.csv"),
     ]
     return tuple(sorted((str(f), f.stat().st_mtime) for f in files))
 
@@ -107,6 +109,16 @@ def load_icing() -> pd.DataFrame:
     return df
 
 
+def load_icing_verification() -> pd.DataFrame:
+    """Per-day, per-product counts of icing PIREPs inside/outside the
+    advisories (icing_analysis/verification.py)."""
+    df = _read_all(list(ICING_DIR.glob("icing_verification_2*.csv")))
+    if df.empty:
+        return df
+    df["time"] = pd.to_datetime(df["date"]).dt.tz_localize("UTC")
+    return df
+
+
 def build_aircraft(*tables: pd.DataFrame) -> pd.DataFrame:
     seen = pd.concat(
         [t[["icao24", "origin_country"]] for t in tables if "origin_country" in t and len(t)]
@@ -136,10 +148,32 @@ class PanelData:
     icing: pd.DataFrame
     aircraft: pd.DataFrame
     pending_days: list[str] = field(default_factory=list)
+    verification: pd.DataFrame = field(default_factory=pd.DataFrame)
 
     def time_range(self) -> Optional[tuple[pd.Timestamp, pd.Timestamp]]:
         times = pd.concat([t["time"] for t in (self.events, self.flights, self.icing) if len(t)])
         return (times.min(), times.max()) if len(times) else None
+
+
+def add_crosswind_reference(events: pd.DataFrame, aircraft: pd.DataFrame) -> pd.DataFrame:
+    """Compare each event's crosswind with the aircraft type's maximum
+    demonstrated crosswind (or manufacturer guideline) from
+    crosswind_analysis/max_demonstrated_crosswind.csv.
+
+    ref_kt: the takeoff or landing reference value for the type;
+    xw_vs_ref_kt: the crosswind compared with it: the gust crosswind when the
+      reference includes gusts and a gust was reported, else the steady one;
+    pct_of_ref: xw_vs_ref_kt as a percentage of ref_kt."""
+    ref = pd.read_csv(CROSSWIND_REFERENCE).rename(columns={
+        "family": "ref_family", "gust_included": "ref_gust_included", "kind": "ref_kind",
+        "confidence": "ref_confidence", "source_note": "ref_source",
+    })
+    e = events.merge(aircraft[["icao24", "typecode"]], on="icao24", how="left").merge(ref, on="typecode", how="left")
+    e["ref_kt"] = np.where(e["event"] == "takeoff", e["takeoff_kt"], e["landing_kt"])
+    use_gust = (e["ref_gust_included"] == "yes") & e["gust_crosswind_kt"].notna()
+    e["xw_vs_ref_kt"] = np.where(use_gust, np.fmax(e["gust_crosswind_kt"], e["crosswind_kt"]), e["crosswind_kt"])
+    e["pct_of_ref"] = (100 * e["xw_vs_ref_kt"] / e["ref_kt"]).round(1)
+    return e.drop(columns=["takeoff_kt", "landing_kt"])
 
 
 def pending_days() -> list[str]:
@@ -154,7 +188,8 @@ def load_all() -> PanelData:
     flights = load_flights()
     icing = load_icing()
     aircraft = build_aircraft(events, flights, icing)
-    return PanelData(events, build_pairs(events), flights, icing, aircraft, pending_days())
+    events = add_crosswind_reference(events, aircraft)
+    return PanelData(events, build_pairs(events), flights, icing, aircraft, pending_days(), load_icing_verification())
 
 
 @dataclass

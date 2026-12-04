@@ -24,8 +24,12 @@ API_URL = "https://historical-forecast-api.open-meteo.com/v1/forecast"
 LEVELS_HPA = [1000, 925, 850, 700, 600, 500, 400, 300]
 GRID_DEG = 0.5
 MAX_ALT_FT = 30000  # icing above ~FL300 is rare; skip to save requests
-LOCATIONS_PER_REQUEST = 50
-REQUEST_PAUSE_S = 1.0
+# Open-Meteo counts each location x (variables / 10) against 600 calls/min:
+# 25 locations x 24 variables ~ 60 calls, so ~8 requests/min at most.
+LOCATIONS_PER_REQUEST = 25
+REQUEST_PAUSE_S = 7.0
+RATE_LIMIT_WAIT_S = 65
+MAX_RETRIES = 4
 ICING_T_MIN_C, ICING_T_MAX_C, ICING_RH_MIN = -20.0, 0.0, 85.0
 FT_TO_M = 0.3048
 
@@ -43,14 +47,19 @@ def _fetch_profiles(cells: pd.DataFrame, day: dt.date) -> pd.DataFrame:
     session = requests.Session()
     for i in range(0, len(cells), LOCATIONS_PER_REQUEST):
         chunk = cells.iloc[i:i + LOCATIONS_PER_REQUEST]
-        resp = session.get(API_URL, params={
-            "latitude": ",".join(f"{v:.2f}" for v in chunk["grid_lat"]),
-            "longitude": ",".join(f"{v:.2f}" for v in chunk["grid_lon"]),
-            "start_date": day.isoformat(),
-            "end_date": day.isoformat(),
-            "hourly": ",".join(hourly),
-            "timezone": "GMT",
-        }, timeout=60)
+        for attempt in range(MAX_RETRIES + 1):
+            resp = session.get(API_URL, params={
+                "latitude": ",".join(f"{v:.2f}" for v in chunk["grid_lat"]),
+                "longitude": ",".join(f"{v:.2f}" for v in chunk["grid_lon"]),
+                "start_date": day.isoformat(),
+                "end_date": day.isoformat(),
+                "hourly": ",".join(hourly),
+                "timezone": "GMT",
+            }, timeout=60)
+            if resp.status_code != 429 or attempt == MAX_RETRIES:
+                break
+            log.warning("Open-Meteo rate limit hit; waiting %d s (retry %d/%d)", RATE_LIMIT_WAIT_S, attempt + 1, MAX_RETRIES)
+            time.sleep(RATE_LIMIT_WAIT_S)
         resp.raise_for_status()
         payload = resp.json()
         payload = payload if isinstance(payload, list) else [payload]
