@@ -1,0 +1,693 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Flight Ops Panel</title>
+<meta name="description" content="Takeoffs, landings, crosswind and icing exposure from OpenSky ADS-B, METAR and pilot reports.">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>✈️</text></svg>">
+<style>
+:root {
+  --surface-0: #f4f4f2; --surface-1: #fcfcfb; --surface-2: #ffffff;
+  --border: #dddcd6; --text-primary: #0b0b0b; --text-secondary: #52514e; --text-muted: #77766f;
+  --accent: #2a78d6; --accent-ink: #ffffff; --chip: #e7eefb; --chip-ink: #173d6e;
+  --takeoff: #2a78d6; --landing: #eb6834; --icing: #6250d6; --grid: #e6e5e0;
+  --warn-bg: #fff4d6; --warn-ink: #6b4b00;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --surface-0: #121211; --surface-1: #1a1a19; --surface-2: #222220;
+    --border: #34332f; --text-primary: #f0efec; --text-secondary: #c3c2b7; --text-muted: #96958c;
+    --accent: #3987e5; --accent-ink: #0b0b0b; --chip: #1f3350; --chip-ink: #d6e5fb;
+    --takeoff: #3987e5; --landing: #d95926; --icing: #9085e9; --grid: #2c2c29;
+    --warn-bg: #3a2f10; --warn-ink: #f6dfa0;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --surface-0: #121211; --surface-1: #1a1a19; --surface-2: #222220;
+  --border: #34332f; --text-primary: #f0efec; --text-secondary: #c3c2b7; --text-muted: #96958c;
+  --accent: #3987e5; --accent-ink: #0b0b0b; --chip: #1f3350; --chip-ink: #d6e5fb;
+  --takeoff: #3987e5; --landing: #d95926; --icing: #9085e9; --grid: #2c2c29;
+  --warn-bg: #3a2f10; --warn-ink: #f6dfa0;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0; background: var(--surface-0); color: var(--text-primary);
+  font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+header { padding: 20px 24px 8px; }
+header h1 { margin: 0; font-size: 26px; letter-spacing: -0.01em; }
+header p { margin: 4px 0 0; color: var(--text-secondary); font-size: 13px; }
+.layout { display: grid; grid-template-columns: 290px minmax(0, 1fr); gap: 20px; padding: 12px 24px 40px; align-items: start; }
+aside {
+  background: var(--surface-1); border: 1px solid var(--border); border-radius: 12px; padding: 16px;
+  position: sticky; top: 12px; max-height: calc(100vh - 24px); overflow: auto;
+}
+aside h2 { font-size: 15px; margin: 0 0 12px; }
+aside h3 { font-size: 13px; margin: 18px 0 8px; color: var(--text-secondary); text-transform: uppercase; letter-spacing: .04em; }
+.field { margin-bottom: 14px; }
+.field label, .field .label { display: block; font-size: 13px; font-weight: 600; margin-bottom: 4px; }
+.field .hint { font-size: 12px; color: var(--text-muted); margin-top: 3px; }
+input[type=text], input[type=date], input[list], select {
+  width: 100%; padding: 7px 9px; border: 1px solid var(--border); border-radius: 8px;
+  background: var(--surface-2); color: var(--text-primary); font: inherit; font-size: 14px;
+}
+input[type=range] { width: 100%; accent-color: var(--accent); }
+.row2 { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 6px; }
+.row2 input { min-width: 0; padding: 7px 6px; }
+aside { overflow-x: hidden; }
+.seg { display: flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+.seg button { flex: 1; padding: 6px 0; border: 0; background: var(--surface-2); color: var(--text-secondary); font: inherit; font-size: 13px; cursor: pointer; }
+.seg button + button { border-left: 1px solid var(--border); }
+.seg button[aria-pressed="true"] { background: var(--accent); color: var(--accent-ink); font-weight: 600; }
+.chips { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 4px; }
+.chip { display: inline-flex; align-items: center; gap: 4px; background: var(--chip); color: var(--chip-ink); border-radius: 999px; padding: 2px 4px 2px 10px; font-size: 12px; max-width: 100%; }
+.chip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chip button { border: 0; background: none; color: inherit; cursor: pointer; font-size: 14px; line-height: 1; padding: 0 4px; }
+.clear { border: 1px solid var(--border); background: var(--surface-2); color: var(--text-secondary); border-radius: 8px; padding: 6px 10px; font: inherit; font-size: 13px; cursor: pointer; width: 100%; }
+.scope { color: var(--text-secondary); font-size: 13px; margin: 0 0 12px; }
+.kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 10px; margin-bottom: 8px; }
+.kpi { background: var(--surface-1); border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px; }
+.kpi .k { font-size: 13px; color: var(--text-secondary); }
+.kpi .v { font-size: 26px; font-weight: 650; margin-top: 2px; font-variant-numeric: tabular-nums; }
+.kpi .s { font-size: 12px; color: var(--text-muted); margin-top: 2px; }
+.note { font-size: 13px; color: var(--text-secondary); margin: 6px 0 14px; }
+.tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--border); margin: 14px 0 16px; overflow-x: auto; }
+.tabs button { border: 0; background: none; padding: 9px 14px; font: inherit; font-size: 14px; color: var(--text-secondary); cursor: pointer; border-bottom: 2px solid transparent; white-space: nowrap; }
+.tabs button[aria-selected="true"] { color: var(--text-primary); border-bottom-color: var(--accent); font-weight: 600; }
+.panel[hidden] { display: none; }
+.card { background: var(--surface-1); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; margin-bottom: 14px; min-width: 0; }
+.card h3 { margin: 0 0 8px; font-size: 16px; }
+.grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 14px; }
+.grid2 > .card { margin-bottom: 0; }
+.chart { width: 100%; min-height: 60px; }
+.empty { color: var(--text-muted); font-size: 14px; padding: 12px 0; }
+.tablewrap { overflow: auto; max-height: 460px; border: 1px solid var(--border); border-radius: 8px; }
+table { border-collapse: collapse; width: 100%; font-size: 13px; font-variant-numeric: tabular-nums; }
+th, td { padding: 6px 10px; text-align: left; border-bottom: 1px solid var(--border); white-space: nowrap; }
+th { position: sticky; top: 0; background: var(--surface-2); cursor: pointer; user-select: none; font-weight: 600; }
+th.num, td.num { text-align: right; }
+td.wrap { white-space: normal; min-width: 260px; color: var(--text-secondary); }
+th[aria-sort="ascending"]::after { content: " ▲"; font-size: 10px; }
+th[aria-sort="descending"]::after { content: " ▼"; font-size: 10px; }
+.warn { background: var(--warn-bg); color: var(--warn-ink); border-radius: 8px; padding: 10px 12px; font-size: 13px; }
+footer { color: var(--text-muted); font-size: 12px; padding: 0 24px 30px; }
+footer a, .note a { color: inherit; }
+.toggle { display: flex; gap: 8px; align-items: center; font-size: 13px; margin: 4px 0 10px; }
+@media (max-width: 900px) {
+  .layout { grid-template-columns: 1fr; padding: 8px 16px 32px; }
+  header { padding: 16px 16px 4px; }
+  aside { position: static; max-height: none; }
+  footer { padding: 0 16px 24px; }
+}
+</style>
+<script src="https://cdn.jsdelivr.net/npm/vega@5.30.0/build/vega.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/vega-lite@5.21.0/build/vega-lite.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/vega-embed@6.26.0/build/vega-embed.min.js"></script>
+</head>
+<body>
+<header>
+  <h1>✈️ Flight Ops Panel</h1>
+  <p id="subtitle">Loading…</p>
+</header>
+<div class="layout">
+  <aside aria-label="Filters">
+    <h2>Filters</h2>
+    <div class="field">
+      <span class="label">Period (UTC)</span>
+      <div class="row2"><input type="date" id="from" aria-label="From"><input type="date" id="to" aria-label="To"></div>
+    </div>
+    <div class="field">
+      <span class="label">Group charts by</span>
+      <div class="seg" id="grain">
+        <button data-v="day" aria-pressed="true">Day</button><button data-v="week" aria-pressed="false">Week</button><button data-v="month" aria-pressed="false">Month</button>
+      </div>
+    </div>
+    <div id="chipfields"></div>
+    <div class="field">
+      <label for="callsign">Callsign contains</label>
+      <input type="text" id="callsign" placeholder="e.g. UAL, JAL39" autocomplete="off">
+    </div>
+    <h3>Crosswind settings</h3>
+    <div class="field">
+      <label for="conf">Minimum runway confidence</label>
+      <select id="conf"><option value="low">low</option><option value="medium" selected>medium</option><option value="high">high</option></select>
+      <div class="hint">How sure we are about which runway was used. Lower-confidence events are left out of crosswind averages.</div>
+    </div>
+    <div class="field">
+      <label for="threshold">Strong crosswind from <b id="thresholdv">10</b> kt</label>
+      <input type="range" id="threshold" min="5" max="30" value="10">
+    </div>
+    <button class="clear" id="reset">Reset filters</button>
+  </aside>
+
+  <main>
+    <p class="scope" id="scope"></p>
+    <div class="kpis" id="kpis"></div>
+    <p class="note" id="kpinote"></p>
+    <div class="tabs" role="tablist" id="tabs">
+      <button role="tab" data-tab="time" aria-selected="true">Over time</button>
+      <button role="tab" data-tab="wind" aria-selected="false">Crosswind</button>
+      <button role="tab" data-tab="ice" aria-selected="false">Icing</button>
+      <button role="tab" data-tab="dur" aria-selected="false">Flight duration</button>
+      <button role="tab" data-tab="break" aria-selected="false">Breakdown</button>
+    </div>
+
+    <section class="panel" data-panel="time">
+      <div class="card"><h3 id="countsTitle">Takeoffs and landings</h3><div class="chart" id="chartCounts"></div></div>
+      <div class="grid2">
+        <div class="card"><h3>Average crosswind</h3><div class="chart" id="chartWind"></div></div>
+        <div class="card"><h3>Icing encounters</h3><div class="chart" id="chartIce"></div></div>
+      </div>
+    </section>
+
+    <section class="panel" data-panel="wind" hidden>
+      <div class="card"><h3>Crosswind distribution</h3><div class="chart" id="chartDist"></div></div>
+      <div class="card"><h3>By airport</h3><div id="tblAirports"></div></div>
+      <div class="card"><h3>Strongest crosswinds</h3><div id="tblStrong"></div>
+        <p class="note">Headwind below zero is a tailwind. Crosswind uses the METAR's mean wind; gust crosswind uses the reported gust.</p></div>
+    </section>
+
+    <section class="panel" data-panel="ice" hidden>
+      <div class="kpis" id="iceKpis"></div>
+      <label class="toggle"><input type="checkbox" id="showModel"> Include model-only icing potential</label>
+      <div class="card"><div id="tblIce"></div>
+        <p class="note">ADS-B cannot show ice accretion: these flights flew through airspace where icing was forecast or reported (icing SIGMET/AIRMET areas, pilot reports) or, for the model, where supercooled near-saturated air was likely.</p></div>
+    </section>
+
+    <section class="panel" data-panel="dur" hidden>
+      <div class="grid2">
+        <div class="card"><h3>Flight duration (takeoff → landing)</h3><div class="chart" id="chartDur"></div></div>
+        <div class="card"><h3>Routes</h3><div id="tblRoutes"></div></div>
+      </div>
+      <p class="note" id="durNote"></p>
+    </section>
+
+    <section class="panel" data-panel="break" hidden>
+      <div class="field" style="max-width:320px">
+        <label for="dim">Break down by</label>
+        <select id="dim">
+          <option value="manufacturer">Manufacturer</option><option value="type">Aircraft type</option>
+          <option value="country">Registration country</option><option value="operator">Operator</option>
+          <option value="label">Aircraft</option><option value="airport">Airport (takeoffs/landings only)</option>
+        </select>
+      </div>
+      <div class="card"><div id="tblBreak"></div></div>
+    </section>
+  </main>
+</div>
+<footer>
+  Data: <a href="https://opensky-network.org">OpenSky Network</a> ADS-B state vectors and aircraft database,
+  <a href="https://aviationweather.gov/data/api/">NOAA Aviation Weather Center</a> METARs, SIGMETs and PIREPs,
+  <a href="https://open-meteo.com">Open-Meteo</a> model data, <a href="https://ourairports.com/data/">OurAirports</a>.
+  Estimates from sampled positions; not for operational use.
+</footer>
+
+<script>
+"use strict";
+const CONF = ["low", "medium", "high"];
+const CATS = ["negligible (<5 kt)", "light (5-10 kt)", "moderate (10-15 kt)", "strong (15-20 kt)", "very strong (>=20 kt)"];
+const SEV = {0: "potential (model)", 1: "trace", 2: "light", 3: "light-moderate", 4: "moderate", 5: "moderate-severe", 6: "severe"};
+const UNKNOWN = "(unknown)";
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
+
+const S = {
+  index: null, days: [], dayCache: new Map(), aircraft: new Map(), airports: {},
+  grain: "day", tab: "time", chips: {},
+};
+
+// ------------------------------------------------------------ data
+const toObjects = ({cols, rows}) => rows.map((r) => Object.fromEntries(cols.map((c, i) => [c, r[i]])));
+
+async function getJSON(url) {
+  const r = await fetch(url, {cache: "no-cache"});
+  if (!r.ok) throw new Error(`${url}: HTTP ${r.status}`);
+  return r.json();
+}
+
+async function loadDays(days) {
+  const missing = days.filter((d) => !S.dayCache.has(d));
+  await Promise.all(missing.map(async (d) => {
+    const raw = await getJSON(`data/day-${d}.json`);
+    S.dayCache.set(d, Object.fromEntries(Object.entries(raw).map(([k, v]) => [k, toObjects(v)])));
+  }));
+  const pick = (k) => days.flatMap((d) => S.dayCache.get(d)[k]);
+  return {events: pick("events"), pairs: pick("pairs"), flights: pick("flights"), icing: pick("icing")};
+}
+
+// ------------------------------------------------------------ helpers
+const mean = (xs) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null);
+const max = (xs) => (xs.length ? Math.max(...xs) : null);
+const fmtKt = (v) => (v == null ? "–" : `${v.toFixed(1)} kt`);
+const fmtNum = (v, d = 1) => (v == null || Number.isNaN(v) ? "" : Number(v).toFixed(d).replace(/\.0+$/, ""));
+function fmtDur(min) {
+  if (min == null) return "–";
+  const m = Math.round(min), h = Math.floor(m / 60);
+  return h ? `${h} h ${String(m % 60).padStart(2, "0")} min` : `${m} min`;
+}
+const isoDay = (t) => new Date(t * 1000).toISOString().slice(0, 10);
+const fmtTime = (t) => new Date(t * 1000).toISOString().slice(0, 16).replace("T", " ");
+function bucket(t, grain) {
+  const d = new Date(t * 1000);
+  if (grain === "month") return d.toISOString().slice(0, 7);
+  if (grain === "week") {
+    const back = (d.getUTCDay() + 6) % 7;  // weeks start on Monday
+    return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() - back)).toISOString().slice(0, 10);
+  }
+  return d.toISOString().slice(0, 10);
+}
+const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+const label = {takeoff: "Takeoff", landing: "Landing"};
+function aircraftInfo(icao) { return S.aircraft.get(icao) || {icao24: icao, reg: null, manufacturer: UNKNOWN, type: UNKNOWN, model: null, operator: null, country: UNKNOWN, label: `? · ? · ${icao}`}; }
+function groupBy(rows, keyFn) {
+  const m = new Map();
+  for (const r of rows) { const k = keyFn(r); if (!m.has(k)) m.set(k, []); m.get(k).push(r); }
+  return m;
+}
+
+// ------------------------------------------------------------ chip multiselects
+class ChipSelect {
+  constructor(root, {id, title, hint, options}) {
+    this.options = options; this.selected = []; this.id = id;
+    const f = document.createElement("div");
+    f.className = "field";
+    f.innerHTML = `<label for="${id}">${esc(title)}</label><div class="chips"></div>
+      <input list="${id}-list" id="${id}" placeholder="Type to search…" autocomplete="off"><datalist id="${id}-list"></datalist>
+      ${hint ? `<div class="hint">${esc(hint)}</div>` : ""}`;
+    root.appendChild(f);
+    this.chipsEl = f.querySelector(".chips"); this.input = f.querySelector("input"); this.list = f.querySelector("datalist");
+    const tryAdd = () => {
+      const v = this.input.value.trim();
+      const hit = this.options().find((o) => o.label === v || o.value === v);
+      if (hit && !this.selected.includes(hit.value)) { this.selected.push(hit.value); this.input.value = ""; update(); }
+    };
+    this.input.addEventListener("change", tryAdd);
+    this.input.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); tryAdd(); } });
+  }
+  refresh() {
+    const opts = this.options();
+    const labels = new Map(opts.map((o) => [o.value, o.label]));
+    this.list.innerHTML = opts.filter((o) => !this.selected.includes(o.value)).slice(0, 3000)
+      .map((o) => `<option value="${esc(o.label)}"></option>`).join("");
+    this.chipsEl.innerHTML = this.selected.map((v, i) =>
+      `<span class="chip" title="${esc(labels.get(v) || v)}"><span>${esc(labels.get(v) || v)}</span><button aria-label="Remove ${esc(labels.get(v) || v)}" data-i="${i}">×</button></span>`).join("");
+    this.chipsEl.querySelectorAll("button").forEach((b) => b.addEventListener("click", () => { this.selected.splice(+b.dataset.i, 1); update(); }));
+  }
+}
+
+const uniqSorted = (xs) => [...new Set(xs)].sort((a, b) => String(a).localeCompare(String(b)));
+const asOpts = (xs) => xs.map((x) => ({value: x, label: x}));
+
+function aircraftPool(skip) {
+  let pool = [...S.aircraft.values()];
+  const c = S.chips;
+  if (skip !== "manufacturer" && c.manufacturer.selected.length) pool = pool.filter((a) => c.manufacturer.selected.includes(a.manufacturer));
+  if (skip !== "type" && c.type.selected.length) pool = pool.filter((a) => c.type.selected.includes(a.type));
+  if (skip !== "country" && c.country.selected.length) pool = pool.filter((a) => c.country.selected.includes(a.country));
+  return pool;
+}
+
+function buildFilters() {
+  const root = $("chipfields");
+  S.chips.manufacturer = new ChipSelect(root, {id: "f-man", title: "Manufacturer", options: () => asOpts(uniqSorted([...S.aircraft.values()].map((a) => a.manufacturer)))});
+  S.chips.type = new ChipSelect(root, {id: "f-type", title: "Aircraft type (ICAO code)", options: () => asOpts(uniqSorted(aircraftPool("type").map((a) => a.type)))});
+  S.chips.country = new ChipSelect(root, {id: "f-reg", title: "Registration country", options: () => asOpts(uniqSorted([...S.aircraft.values()].map((a) => a.country)))});
+  const airportCountries = () => asOpts(uniqSorted(Object.values(S.airports).map((a) => a[1]).filter(Boolean)));
+  S.chips.toC = new ChipSelect(root, {id: "f-toc", title: "Takeoff airport country", options: airportCountries,
+    hint: "Keeps takeoffs from these countries; landings, icing and flights are limited to the aircraft that took off there."});
+  S.chips.ldC = new ChipSelect(root, {id: "f-ldc", title: "Landing airport country", options: airportCountries,
+    hint: "Keeps landings in these countries. With a takeoff country too, flights must go from one to the other."});
+  S.chips.aircraft = new ChipSelect(root, {id: "f-ac", title: "Specific aircraft", hint: "Registration · type · ICAO24 address.",
+    options: () => aircraftPool().map((a) => ({value: a.icao24, label: a.label})).sort((x, y) => x.label.localeCompare(y.label))});
+}
+
+function currentFilters() {
+  const c = S.chips;
+  return {
+    from: $("from").value, to: $("to").value,
+    manufacturer: c.manufacturer.selected, type: c.type.selected, country: c.country.selected,
+    toC: c.toC.selected, ldC: c.ldC.selected, aircraft: c.aircraft.selected,
+    callsign: $("callsign").value.trim().toLowerCase(),
+    conf: $("conf").value, threshold: +$("threshold").value,
+  };
+}
+
+function allowedSet(f) {
+  if (!(f.manufacturer.length || f.type.length || f.country.length || f.aircraft.length)) return null;
+  return new Set([...S.aircraft.values()].filter((a) =>
+    (!f.manufacturer.length || f.manufacturer.includes(a.manufacturer)) &&
+    (!f.type.length || f.type.includes(a.type)) &&
+    (!f.country.length || f.country.includes(a.country)) &&
+    (!f.aircraft.length || f.aircraft.includes(a.icao24))).map((a) => a.icao24));
+}
+
+function applyRows(rows, f, allowed) {
+  return rows.filter((r) =>
+    (!allowed || allowed.has(r.icao24)) &&
+    (!f.callsign || (r.callsign || "").toLowerCase().includes(f.callsign)));
+}
+
+// Takeoff/landing airport-country filters (same rules as panel/data.py):
+// each side filters its own event type; with only one side set, the other
+// event type is limited to the same aircraft. Flights must match both sides.
+function applyAirportCountries(f, events, pairs, flights, icing) {
+  if (!f.toC.length && !f.ldC.length) return {events, pairs, flights, icing};
+  let to = events.filter((e) => e.event === "takeoff"), ld = events.filter((e) => e.event === "landing");
+  if (f.toC.length) to = to.filter((e) => f.toC.includes(e.airport_country));
+  if (f.ldC.length) ld = ld.filter((e) => f.ldC.includes(e.airport_country));
+  if (f.toC.length && !f.ldC.length) { const ids = new Set(to.map((e) => e.icao24)); ld = ld.filter((e) => ids.has(e.icao24)); }
+  if (f.ldC.length && !f.toC.length) { const ids = new Set(ld.map((e) => e.icao24)); to = to.filter((e) => ids.has(e.icao24)); }
+  if (f.toC.length) pairs = pairs.filter((p) => f.toC.includes(p.from_country));
+  if (f.ldC.length) pairs = pairs.filter((p) => f.ldC.includes(p.to_country));
+  events = [...to, ...ld].sort((a, b) => a.t - b.t);
+  const ids = new Set([...events, ...pairs].map((r) => r.icao24));
+  return {events, pairs, flights: flights.filter((r) => ids.has(r.icao24)), icing: icing.filter((r) => ids.has(r.icao24))};
+}
+
+// ------------------------------------------------------------ charts
+function baseConfig() {
+  return {
+    background: null, view: {stroke: null},
+    font: "system-ui, -apple-system, Segoe UI, Roboto, sans-serif",
+    axis: {labelColor: css("--text-secondary"), titleColor: css("--text-secondary"), gridColor: css("--grid"),
+           domainColor: css("--border"), tickColor: css("--border"), labelFontSize: 12, titleFontSize: 12, titleFontWeight: 500},
+    legend: {labelColor: css("--text-primary"), titleColor: css("--text-secondary"), orient: "top", title: null, labelFontSize: 12, symbolType: "square"},
+  };
+}
+const eventScale = () => ({domain: ["Takeoff", "Landing"], range: [css("--takeoff"), css("--landing")]});
+const bar = (extra = {}) => ({type: "bar", cornerRadiusTopLeft: 4, cornerRadiusTopRight: 4, ...extra});
+
+function draw(el, spec, nGroups, pxPerGroup = 180) {
+  const host = $(el);
+  if (!spec) return;
+  const full = host.clientWidth || 600;
+  const width = nGroups && nGroups * pxPerGroup < full ? Math.max(nGroups * pxPerGroup, 240) : "container";
+  vegaEmbed(host, {$schema: "https://vega.github.io/schema/vega-lite/v5.json", width, autosize: {type: "fit", contains: "padding"},
+    config: baseConfig(), ...spec}, {actions: false, renderer: "svg"});
+}
+function emptyChart(el, msg) { $(el).innerHTML = `<div class="empty">${esc(msg)}</div>`; }
+
+// ------------------------------------------------------------ tables
+function table(el, cols, rows, {limit = 500} = {}) {
+  const host = $(el);
+  if (!rows.length) { host.innerHTML = `<div class="empty">Nothing for these filters.</div>`; return; }
+  let sortKey = null, dir = -1;
+  const render = () => {
+    let data = rows;
+    if (sortKey) {
+      data = [...rows].sort((a, b) => {
+        const x = a[sortKey], y = b[sortKey];
+        if (x == null) return 1; if (y == null) return -1;
+        return (typeof x === "number" ? x - y : String(x).localeCompare(String(y))) * dir;
+      });
+    }
+    const head = cols.map((c) => `<th class="${c.num ? "num" : ""}" data-k="${c.key}" ${c.key === sortKey ? `aria-sort="${dir > 0 ? "ascending" : "descending"}"` : ""}>${esc(c.label)}</th>`).join("");
+    const body = data.slice(0, limit).map((r) => `<tr>${cols.map((c) => {
+      const v = c.fmt ? c.fmt(r[c.key], r) : r[c.key];
+      return `<td class="${c.num ? "num" : ""} ${c.wrap ? "wrap" : ""}">${esc(v ?? "")}</td>`;
+    }).join("")}</tr>`).join("");
+    host.innerHTML = `<div class="tablewrap"><table><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div>` +
+      (data.length > limit ? `<p class="note">Showing ${limit} of ${data.length} rows.</p>` : "");
+    host.querySelectorAll("th").forEach((th) => th.addEventListener("click", () => {
+      dir = sortKey === th.dataset.k ? -dir : -1; sortKey = th.dataset.k; render();
+    }));
+  };
+  render();
+}
+
+// ------------------------------------------------------------ main update
+let updating = 0;
+async function update() {
+  const ticket = ++updating;
+  Object.values(S.chips).forEach((c) => c.refresh());
+  const f = currentFilters();
+  $("thresholdv").textContent = f.threshold;
+  if (f.from > f.to) [f.from, f.to] = [f.to, f.from];
+  const days = S.days.filter((d) => d >= f.from && d <= f.to);
+  const all = await loadDays(days);
+  if (ticket !== updating) return;
+
+  const allowed = allowedSet(f);
+  const {events, pairs, flights, icing} = applyAirportCountries(f,
+    applyRows(all.events, f, allowed), applyRows(all.pairs, f, allowed),
+    applyRows(all.flights, f, allowed), applyRows(all.icing, f, allowed));
+  const okConf = CONF.slice(CONF.indexOf(f.conf));
+  const wind = events.filter((e) => e.xw != null && okConf.includes(e.conf));
+  const takeoffs = events.filter((e) => e.event === "takeoff"), landings = events.filter((e) => e.event === "landing");
+  const windTo = wind.filter((e) => e.event === "takeoff").map((e) => e.xw);
+  const windLdg = wind.filter((e) => e.event === "landing").map((e) => e.xw);
+  const encounters = icing.filter((r) => r.enc);
+  const strongTo = windTo.filter((x) => x >= f.threshold).length, strongLdg = windLdg.filter((x) => x >= f.threshold).length;
+  const ctx = {f, events, pairs, flights, icing, wind, encounters};
+
+  // scope line
+  const scope = [`${f.from} → ${f.to} (UTC)`];
+  for (const [name, vals] of [["manufacturer", f.manufacturer], ["type", f.type], ["reg. country", f.country], ["takeoff country", f.toC], ["landing country", f.ldC]]) {
+    if (vals.length) scope.push(`${name}: ${vals.join(", ")}`);
+  }
+  if (f.aircraft.length) scope.push(`aircraft: ${f.aircraft.map((i) => aircraftInfo(i).label).join(", ")}`);
+  if (f.callsign) scope.push(`callsign ~ ${f.callsign.toUpperCase()}`);
+  $("scope").textContent = scope.join(" · ");
+
+  // KPIs
+  const share = (n, total) => (total ? `${n} (${Math.round((100 * n) / total)}%)` : `${n}`);
+  const durPairs = mean(pairs.map((p) => p.dur));
+  const kpis = [
+    ["Takeoffs", takeoffs.length.toLocaleString(), ""],
+    ["Landings", landings.length.toLocaleString(), ""],
+    pairs.length ? ["Avg flight duration", fmtDur(durPairs), `takeoff → landing, ${pairs.length} flight(s)`]
+                 : ["Avg flight duration (tracked)", fmtDur(mean(flights.map((r) => r.dur))), "first to last sighting"],
+    ["Icing encounters", encounters.length.toLocaleString(), "icing areas or pilot reports"],
+    ["Avg crosswind at takeoff", fmtKt(mean(windTo)), `${windTo.length} rated takeoff(s)`],
+    ["Avg crosswind at landing", fmtKt(mean(windLdg)), `${windLdg.length} rated landing(s)`],
+    [`Takeoffs with ≥ ${f.threshold} kt crosswind`, share(strongTo, windTo.length), `max ${fmtKt(max(windTo))}`],
+    [`Landings with ≥ ${f.threshold} kt crosswind`, share(strongLdg, windLdg.length), `max ${fmtKt(max(windLdg))}`],
+  ];
+  $("kpis").innerHTML = kpis.map(([k, v, s]) => `<div class="kpi"><div class="k">${esc(k)}</div><div class="v">${esc(v)}</div><div class="s">${esc(s)}</div></div>`).join("");
+  $("kpinote").textContent = `Crosswind averages use runway confidence ≥ ${f.conf} and a METAR. ` +
+    `Model-only icing potential: ${icing.length - encounters.length} flight(s). ` +
+    `Tracked flights: ${flights.length.toLocaleString()} (avg ${fmtDur(mean(flights.map((r) => r.dur)))} first-to-last sighting).`;
+
+  renderTime(ctx); renderWind(ctx); renderIce(ctx); renderDur(ctx); renderBreak(ctx);
+}
+
+function renderTime({f, events, wind, encounters, icing}) {
+  const grainName = {day: "day", week: "week", month: "month"}[S.grain];
+  $("countsTitle").textContent = `Takeoffs and landings per ${grainName}`;
+  const periods = uniqSorted([...events, ...icing].map((r) => bucket(r.t, S.grain)));
+  if (!periods.length) { ["chartCounts", "chartWind", "chartIce"].forEach((c) => emptyChart(c, "No data for these filters.")); return; }
+  const counts = [];
+  const byKey = groupBy(events, (e) => `${bucket(e.t, S.grain)}|${e.event}`);
+  for (const p of periods) for (const k of ["takeoff", "landing"]) counts.push({Period: p, Event: label[k], Count: (byKey.get(`${p}|${k}`) || []).length});
+  draw("chartCounts", {
+    data: {values: counts}, height: 260, mark: bar(),
+    encoding: {
+      x: {field: "Period", type: "ordinal", title: null, axis: {labelAngle: 0}, scale: {paddingInner: 0.3}},
+      xOffset: {field: "Event", sort: ["Takeoff", "Landing"]},
+      y: {field: "Count", type: "quantitative", title: "Events"},
+      color: {field: "Event", type: "nominal", scale: eventScale(), sort: ["Takeoff", "Landing"]},
+      tooltip: [{field: "Period"}, {field: "Event"}, {field: "Count", type: "quantitative"}],
+    },
+  }, periods.length, 200);
+
+  const avg = [];
+  for (const [k, rows] of groupBy(wind, (e) => `${bucket(e.t, S.grain)}|${e.event}`)) {
+    const [p, ev] = k.split("|"); const xs = rows.map((r) => r.xw);
+    avg.push({Period: p, Event: label[ev], Avg: +mean(xs).toFixed(2), Max: max(xs), Events: xs.length});
+  }
+  if (!avg.length) emptyChart("chartWind", "No events with a confident runway and a METAR.");
+  else draw("chartWind", {
+    data: {values: avg}, height: 220,
+    encoding: {
+      x: {field: "Period", type: "ordinal", title: null, axis: {labelAngle: 0}},
+      y: {field: "Avg", type: "quantitative", title: "Avg crosswind (kt)"},
+      color: {field: "Event", type: "nominal", scale: eventScale(), sort: ["Takeoff", "Landing"]},
+      tooltip: [{field: "Period"}, {field: "Event"}, {field: "Avg", title: "Avg kt", format: ".1f"}, {field: "Max", title: "Max kt", format: ".1f"}, {field: "Events"}],
+    },
+    layer: [{mark: {type: "line", strokeWidth: 2}}, {mark: {type: "point", filled: true, size: 64}}],
+  });
+
+  const per = [...groupBy(encounters, (r) => bucket(r.t, S.grain))].map(([p, rows]) => ({Period: p, Flights: rows.length})).sort((a, b) => a.Period.localeCompare(b.Period));
+  if (!per.length) emptyChart("chartIce", "No icing encounters for these filters.");
+  else draw("chartIce", {
+    data: {values: per}, height: 220, mark: bar({color: css("--icing")}),
+    encoding: {
+      x: {field: "Period", type: "ordinal", title: null, axis: {labelAngle: 0}, scale: {paddingInner: 0.3}},
+      y: {field: "Flights", type: "quantitative", title: "Flights"},
+      tooltip: [{field: "Period"}, {field: "Flights"}],
+    },
+  }, per.length, 120);
+}
+
+function renderWind({f, wind}) {
+  if (!wind.length) {
+    emptyChart("chartDist", "No takeoffs/landings with a confidently identified runway and a METAR.");
+    table("tblAirports", [], []); table("tblStrong", [], []); return;
+  }
+  const dist = [];
+  for (const ev of ["takeoff", "landing"]) {
+    const rows = wind.filter((e) => e.event === ev);
+    for (const [cat, rs] of groupBy(rows, (e) => e.cat)) dist.push({Event: label[ev], Crosswind: cat, Events: rs.length, Share: rs.length / rows.length});
+  }
+  const cats = CATS.filter((c) => dist.some((d) => d.Crosswind === c));
+  draw("chartDist", {
+    data: {values: dist}, height: 240, mark: bar(),
+    encoding: {
+      x: {field: "Crosswind", type: "nominal", sort: CATS, title: null, axis: {labelAngle: 0}, scale: {paddingInner: 0.3}},
+      xOffset: {field: "Event", sort: ["Takeoff", "Landing"]},
+      y: {field: "Share", type: "quantitative", title: "Share of events", axis: {format: "%"}},
+      color: {field: "Event", type: "nominal", scale: eventScale(), sort: ["Takeoff", "Landing"]},
+      tooltip: [{field: "Event"}, {field: "Crosswind"}, {field: "Events"}, {field: "Share", format: ".0%"}],
+    },
+  }, cats.length, 180);
+
+  const ap = [...groupBy(wind, (e) => e.airport)].map(([id, rs]) => {
+    const to = rs.filter((r) => r.event === "takeoff").map((r) => r.xw), ld = rs.filter((r) => r.event === "landing").map((r) => r.xw);
+    return {airport: id, name: (S.airports[id] || [])[0], country: (S.airports[id] || [])[1], to: to.length, ld: ld.length,
+            avgTo: mean(to), avgLd: mean(ld), maxTo: max(to), maxLd: max(ld)};
+  }).sort((a, b) => b.to + b.ld - a.to - a.ld);
+  const n1 = (v) => fmtNum(v, 1);
+  table("tblAirports", [
+    {key: "airport", label: "Airport"}, {key: "name", label: "Name"}, {key: "country", label: "Country"},
+    {key: "to", label: "Takeoffs", num: true}, {key: "ld", label: "Landings", num: true},
+    {key: "avgTo", label: "Avg xwind TO (kt)", num: true, fmt: n1}, {key: "avgLd", label: "Avg xwind LDG (kt)", num: true, fmt: n1},
+    {key: "maxTo", label: "Max TO (kt)", num: true, fmt: n1}, {key: "maxLd", label: "Max LDG (kt)", num: true, fmt: n1},
+  ], ap);
+
+  const strong = [...wind].sort((a, b) => b.xw - a.xw).slice(0, 200).map((e) => {
+    const a = aircraftInfo(e.icao24);
+    return {...e, time: fmtTime(e.t), ev: label[e.event], reg: a.reg, type: a.type};
+  });
+  table("tblStrong", [
+    {key: "time", label: "Time (UTC)"}, {key: "ev", label: "Event"}, {key: "callsign", label: "Callsign"},
+    {key: "reg", label: "Reg."}, {key: "type", label: "Type"}, {key: "airport", label: "Airport"}, {key: "runway", label: "Runway"},
+    {key: "wdir", label: "Wind dir"}, {key: "wspd", label: "Wind kt", num: true}, {key: "wgst", label: "Gust kt", num: true},
+    {key: "xw", label: "Crosswind kt", num: true, fmt: n1}, {key: "xw_from", label: "From"},
+    {key: "gxw", label: "Gust xwind kt", num: true, fmt: n1}, {key: "hw", label: "Headwind kt", num: true, fmt: n1},
+    {key: "conf", label: "Runway conf."}, {key: "metar", label: "METAR", wrap: true},
+  ], strong);
+}
+
+function renderIce({icing, encounters}) {
+  const k = [
+    ["Encounters (reports/advisories)", encounters.length],
+    ["Near an icing pilot report", icing.filter((r) => r.n_pireps > 0).length],
+    ["Likely filed the report", icing.filter((r) => r.reporter).length],
+    ["Model potential only", icing.length - encounters.length],
+  ];
+  $("iceKpis").innerHTML = k.map(([a, b]) => `<div class="kpi"><div class="k">${esc(a)}</div><div class="v">${esc(b)}</div></div>`).join("");
+  const rows = ($("showModel").checked ? icing : encounters).map((r) => {
+    const a = aircraftInfo(r.icao24);
+    return {...r, time: fmtTime(r.t), reg: a.reg, manufacturer: a.manufacturer, type: a.type, operator: a.operator, sevl: SEV[r.sev] ?? r.sev};
+  }).sort((a, b) => b.sev - a.sev || b.n_pireps - a.n_pireps);
+  table("tblIce", [
+    {key: "time", label: "First exposure (UTC)"}, {key: "callsign", label: "Callsign"}, {key: "reg", label: "Reg."},
+    {key: "manufacturer", label: "Manufacturer"}, {key: "type", label: "Type"}, {key: "operator", label: "Operator"},
+    {key: "sevl", label: "Severity"}, {key: "sources", label: "Evidence"},
+    {key: "n_areas", label: "Icing areas", num: true}, {key: "n_pireps", label: "Icing PIREPs nearby", num: true},
+    {key: "reporter", label: "Likely reporter", fmt: (v) => (v ? "yes" : "")},
+    {key: "model_min", label: "Model icing (min)", num: true, fmt: (v) => fmtNum(v, 1)},
+    {key: "min_alt", label: "Min alt (ft)", num: true}, {key: "max_alt", label: "Max alt (ft)", num: true},
+  ], rows);
+}
+
+function renderDur({pairs, flights}) {
+  const tracked = `Tracked flights (first to last sighting, includes partial coverage): ${flights.length.toLocaleString()}, average ${fmtDur(mean(flights.map((r) => r.dur)))}.`;
+  if (!pairs.length) {
+    emptyChart("chartDur", "No flight had both its takeoff and landing observed for these filters.");
+    table("tblRoutes", [], []);
+    $("durNote").textContent = tracked; return;
+  }
+  draw("chartDur", {
+    data: {values: pairs.map((p) => ({Minutes: p.dur}))}, height: 240, mark: bar({color: css("--takeoff")}),
+    encoding: {
+      x: {field: "Minutes", type: "quantitative", bin: {maxbins: 30}, title: "Minutes"},
+      y: {aggregate: "count", type: "quantitative", title: "Flights"},
+      tooltip: [{field: "Minutes", bin: {maxbins: 30}, title: "Minutes"}, {aggregate: "count", title: "Flights"}],
+    },
+  });
+  const routes = [...groupBy(pairs, (p) => `${p.from}→${p.to}`)].map(([, rs]) => ({from: rs[0].from, to: rs[0].to, n: rs.length, avg: mean(rs.map((r) => r.dur))}))
+    .sort((a, b) => b.n - a.n);
+  table("tblRoutes", [{key: "from", label: "From"}, {key: "to", label: "To"}, {key: "n", label: "Flights", num: true},
+    {key: "avg", label: "Avg duration", num: true, fmt: (v) => fmtDur(v)}], routes);
+  $("durNote").textContent = `${pairs.length} flight(s) with both takeoff and landing observed. ${tracked}`;
+}
+
+function renderBreak({f, events, wind, encounters, pairs}) {
+  const dim = $("dim").value;
+  const key = (r) => (dim === "airport" ? r.airport : aircraftInfo(r.icao24)[dim]) || UNKNOWN;
+  const rows = new Map();
+  const get = (k) => { if (!rows.has(k)) rows.set(k, {k, to: 0, ld: 0, xTo: [], xLd: [], strong: 0, ice: 0, durs: []}); return rows.get(k); };
+  for (const e of events) get(key(e))[e.event === "takeoff" ? "to" : "ld"]++;
+  for (const e of wind) { const r = get(key(e)); (e.event === "takeoff" ? r.xTo : r.xLd).push(e.xw); if (e.xw >= f.threshold) r.strong++; }
+  if (dim !== "airport") {
+    for (const r of encounters) get(key(r)).ice++;
+    for (const p of pairs) get(key(p)).durs.push(p.dur);
+  }
+  const data = [...rows.values()].map((r) => ({k: r.k, to: r.to, ld: r.ld, avgTo: mean(r.xTo), avgLd: mean(r.xLd), strong: r.strong,
+    ice: r.ice, flights: r.durs.length, dur: mean(r.durs)})).sort((a, b) => b.to + b.ld - a.to - a.ld);
+  const n1 = (v) => fmtNum(v, 1);
+  const cols = [
+    {key: "k", label: $("dim").selectedOptions[0].textContent.replace(" (takeoffs/landings only)", "")},
+    {key: "to", label: "Takeoffs", num: true}, {key: "ld", label: "Landings", num: true},
+    {key: "avgTo", label: "Avg xwind TO (kt)", num: true, fmt: n1}, {key: "avgLd", label: "Avg xwind LDG (kt)", num: true, fmt: n1},
+    {key: "strong", label: `Events ≥ ${f.threshold} kt`, num: true},
+  ];
+  if (dim !== "airport") cols.push({key: "ice", label: "Icing encounters", num: true}, {key: "flights", label: "Flights (TO→LDG)", num: true},
+    {key: "dur", label: "Avg duration", num: true, fmt: (v) => (v == null ? "" : fmtDur(v))});
+  table("tblBreak", cols, data);
+}
+
+// ------------------------------------------------------------ boot
+async function boot() {
+  try {
+    S.index = await getJSON("data/index.json");
+  } catch (e) {
+    $("subtitle").textContent = "No data published yet. Run export_site.py and push docs/.";
+    return;
+  }
+  S.days = S.index.days;
+  S.airports = S.index.airports;
+  for (const a of toObjects(S.index.aircraft)) {
+    a.manufacturer = a.manufacturer || UNKNOWN; a.type = a.type || UNKNOWN; a.country = a.country || UNKNOWN;
+    a.label = `${a.reg || "?"} · ${a.type === UNKNOWN ? "?" : a.type} · ${a.icao24}`;
+    S.aircraft.set(a.icao24, a);
+  }
+  const first = S.days[0], last = S.days[S.days.length - 1];
+  const defaultFrom = S.days[Math.max(0, S.days.length - 7)];
+  for (const id of ["from", "to"]) { $(id).min = first; $(id).max = last; }
+  $("from").value = defaultFrom; $("to").value = last;
+  $("subtitle").textContent = `${S.days.length} day(s) of data, ${first} → ${last} · updated ${S.index.generated_utc.slice(0, 16).replace("T", " ")} UTC`;
+
+  buildFilters();
+  for (const id of ["from", "to", "conf", "threshold", "showModel", "dim"]) $(id).addEventListener("change", update);
+  $("threshold").addEventListener("input", () => { $("thresholdv").textContent = $("threshold").value; });
+  let t; $("callsign").addEventListener("input", () => { clearTimeout(t); t = setTimeout(update, 250); });
+  document.querySelectorAll("#grain button").forEach((b) => b.addEventListener("click", () => {
+    S.grain = b.dataset.v;
+    document.querySelectorAll("#grain button").forEach((x) => x.setAttribute("aria-pressed", String(x === b)));
+    update();
+  }));
+  document.querySelectorAll("#tabs button").forEach((b) => b.addEventListener("click", () => {
+    S.tab = b.dataset.tab;
+    document.querySelectorAll("#tabs button").forEach((x) => x.setAttribute("aria-selected", String(x === b)));
+    document.querySelectorAll(".panel").forEach((p) => { p.hidden = p.dataset.panel !== S.tab; });
+    update();  // charts size themselves to the now-visible panel
+  }));
+  $("reset").addEventListener("click", () => {
+    Object.values(S.chips).forEach((c) => { c.selected = []; });
+    $("from").value = defaultFrom; $("to").value = last; $("callsign").value = ""; $("conf").value = "medium"; $("threshold").value = 10;
+    update();
+  });
+  matchMedia("(prefers-color-scheme: dark)").addEventListener("change", update);
+  let r; addEventListener("resize", () => { clearTimeout(r); r = setTimeout(update, 200); });
+  update();
+}
+boot();
+</script>
+</body>
+</html>

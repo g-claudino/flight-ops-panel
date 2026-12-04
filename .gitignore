@@ -1,0 +1,10 @@
+# local data (the site's exported data lives in docs/data/, which is published)
+/data/
+.env
+__pycache__/
+*.pyc
+.venv/
+.claude/settings.local.json
+.claude/scheduled_tasks.lock
+# separate repository (elisamagap/PDI_Climate_Aircraft_Performance), not part of this project
+PDI_Climate_Aircraft_Performance/

@@ -1,0 +1,440 @@
+"""Interactive panel over everything collected and analysed so far.
+
+    streamlit run dashboard.py
+
+Pick a period plus any mix of manufacturer, aircraft type, registration
+country, airport country, specific aircraft and callsign. It shows takeoff
+and landing counts, average crosswind at takeoff and landing, icing
+encounters and average flight duration. Days only appear once they have
+been processed with build_day.py.
+"""
+from __future__ import annotations
+
+import altair as alt
+import pandas as pd
+import streamlit as st
+
+from panel.data import CONFIDENCE_ORDER, UNKNOWN, Filters, data_signature, load_all
+
+st.set_page_config(page_title="Flight Ops Panel", page_icon="✈️", layout="wide")
+
+SEVERITY = {0: "potential (model)", 1: "trace", 2: "light", 3: "light-moderate", 4: "moderate", 5: "moderate-severe", 6: "severe"}
+CATEGORY_ORDER = ["negligible (<5 kt)", "light (5-10 kt)", "moderate (10-15 kt)", "strong (15-20 kt)", "very strong (>=20 kt)"]
+EVENT_LABEL = {"takeoff": "Takeoff", "landing": "Landing"}
+
+
+def _is_dark() -> bool:
+    try:
+        return st.context.theme.type == "dark"
+    except AttributeError:
+        return False
+
+
+DARK = _is_dark()
+# Categorical slots 1-2 (validated for CVD in both modes); icing uses slot 7.
+EVENT_COLORS = ["#3987e5", "#d95926"] if DARK else ["#2a78d6", "#eb6834"]
+ICING_COLOR = "#9085e9" if DARK else "#6250d6"
+EVENT_SCALE = alt.Scale(domain=["Takeoff", "Landing"], range=EVENT_COLORS)
+
+
+@st.cache_data(show_spinner="Loading flight data…")
+def get_data(signature: tuple):
+    return load_all()
+
+
+def fmt_duration(minutes) -> str:
+    if minutes is None or pd.isna(minutes):
+        return "–"
+    h, m = divmod(int(round(minutes)), 60)
+    return f"{h} h {m:02d} min" if h else f"{m} min"
+
+
+def fmt_kt(value) -> str:
+    return "–" if value is None or pd.isna(value) else f"{value:.1f} kt"
+
+
+def bucket(times: pd.Series, grain: str) -> pd.Series:
+    naive = times.dt.tz_convert("UTC").dt.tz_localize(None)
+    if grain == "Week":
+        return naive.dt.to_period("W-SUN").dt.start_time
+    if grain == "Month":
+        return naive.dt.to_period("M").dt.start_time
+    return naive.dt.floor("D")
+
+
+def period_label(p: pd.Series, grain: str) -> pd.Series:
+    return p.dt.strftime("%Y-%m" if grain == "Month" else "%Y-%m-%d")
+
+
+def period_axis(n_periods: int) -> alt.Scale:
+    return alt.Scale(paddingInner=0.3, paddingOuter=0.2)
+
+
+def show_bars(chart: alt.Chart, n_groups: int, px_per_group: int = 200) -> None:
+    """Keep bars thin when only a few groups are shown: cap the chart width
+    instead of stretching a handful of bars across the page."""
+    if n_groups * px_per_group < 900:
+        st.altair_chart(chart.properties(width=max(n_groups * px_per_group, 240)), width="content")
+    else:
+        st.altair_chart(chart, width="stretch")
+
+
+def with_aircraft(df: pd.DataFrame, aircraft: pd.DataFrame) -> pd.DataFrame:
+    cols = ["icao24", "registration", "manufacturer", "typecode", "model", "operator", "origin_country"]
+    extra = [c for c in cols if c not in df.columns or c == "icao24"]
+    return df.merge(aircraft[extra], on="icao24", how="left")
+
+
+data = get_data(data_signature())
+time_range = data.time_range()
+if time_range is None:
+    st.title("✈️ Flight Ops Panel")
+    st.info(
+        "No analysed data yet. Collect with `python main.py`, then process each day with "
+        "`python build_day.py YYYY-MM-DD`, and reload this page."
+    )
+    st.stop()
+
+aircraft = data.aircraft
+
+# ---------------------------------------------------------------- filters
+with st.sidebar:
+    st.header("Filters")
+    first_day, last_day = time_range[0].date(), time_range[1].date()
+    period = st.date_input("Period (UTC)", value=(first_day, last_day), min_value=first_day, max_value=last_day)
+    start_day, end_day = (period[0], period[-1]) if isinstance(period, (tuple, list)) and period else (first_day, last_day)
+    grain = st.radio("Group charts by", ["Day", "Week", "Month"], horizontal=True)
+
+    manufacturers = st.multiselect("Manufacturer", sorted(aircraft["manufacturer"].unique()))
+    pool = aircraft[aircraft["manufacturer"].isin(manufacturers)] if manufacturers else aircraft
+    typecodes = st.multiselect("Aircraft type (ICAO code)", sorted(pool["typecode"].unique()))
+    reg_countries = st.multiselect("Registration country", sorted(aircraft["origin_country"].unique()))
+    events_all = data.events
+    takeoff_countries = st.multiselect(
+        "Takeoff airport country",
+        sorted(events_all.loc[events_all["event"] == "takeoff", "airport_country"].dropna().unique()),
+        help="Keeps takeoffs from airports in these countries. Landings, icing and flights are limited to "
+             "the aircraft that took off there (unless a landing country is also chosen).",
+    )
+    landing_countries = st.multiselect(
+        "Landing airport country",
+        sorted(events_all.loc[events_all["event"] == "landing", "airport_country"].dropna().unique()),
+        help="Keeps landings at airports in these countries. With a takeoff country too, takeoff → landing "
+             "flights must go from one to the other.",
+    )
+    if typecodes:
+        pool = pool[pool["typecode"].isin(typecodes)]
+    if reg_countries:
+        pool = pool[pool["origin_country"].isin(reg_countries)]
+    labels = dict(zip(pool["icao24"], pool["label"]))
+    picked = st.multiselect(
+        "Specific aircraft", sorted(labels, key=labels.get), format_func=labels.get,
+        help="Registration · type · ICAO24 transponder address. Type to search.",
+    )
+    callsign = st.text_input("Callsign contains", placeholder="e.g. UAL, JAL39")
+
+    st.divider()
+    st.subheader("Crosswind settings")
+    min_conf = st.select_slider(
+        "Minimum runway confidence", CONFIDENCE_ORDER, value="medium",
+        help="How sure we are about which runway was used. Low-confidence events are left out of crosswind averages.",
+    )
+    threshold = st.slider("Strong crosswind from (kt)", 5, 30, 10)
+
+    if data.pending_days:
+        st.warning("Not yet processed: " + ", ".join(data.pending_days) + ". Run `python build_day.py DATE`.")
+
+filters = Filters(
+    start=pd.Timestamp(start_day, tz="UTC"),
+    end=pd.Timestamp(end_day, tz="UTC") + pd.Timedelta(days=1),
+    manufacturers=manufacturers,
+    typecodes=typecodes,
+    reg_countries=reg_countries,
+    takeoff_countries=takeoff_countries,
+    landing_countries=landing_countries,
+    aircraft=picked,
+    callsign=callsign,
+)
+allowed = filters.aircraft_set(aircraft)
+events, pairs, flights, icing = filters.apply_airport_countries(
+    filters.apply(data.events, allowed), filters.apply(data.pairs, allowed),
+    filters.apply(data.flights, allowed), filters.apply(data.icing, allowed),
+)
+
+confident = CONFIDENCE_ORDER[CONFIDENCE_ORDER.index(min_conf):]
+wind = events[events["crosswind_kt"].notna() & events["runway_confidence"].isin(confident)]
+takeoffs, landings = events[events["event"] == "takeoff"], events[events["event"] == "landing"]
+wind_to, wind_ldg = wind[wind["event"] == "takeoff"], wind[wind["event"] == "landing"]
+encounters = icing[icing["encounter"]] if len(icing) else icing
+
+# ---------------------------------------------------------------- headline
+st.title("✈️ Flight Ops Panel")
+scope = [f"{start_day} → {end_day} (UTC)"]
+for name, values in (("manufacturer", manufacturers), ("type", typecodes), ("reg. country", reg_countries),
+                     ("takeoff country", takeoff_countries), ("landing country", landing_countries)):
+    if values:
+        scope.append(f"{name}: {', '.join(values)}")
+if picked:
+    scope.append(f"aircraft: {', '.join(labels.get(i, i) for i in picked)}")
+if callsign:
+    scope.append(f"callsign ~ {callsign}")
+st.caption(" · ".join(scope))
+
+strong_to = int((wind_to["crosswind_kt"] >= threshold).sum())
+strong_ldg = int((wind_ldg["crosswind_kt"] >= threshold).sum())
+
+
+def share(n: int, total: int) -> str:
+    return f"{n}  ({n / total:.0%})" if total else f"{n}"
+
+
+c = st.columns(4)
+c[0].metric("Takeoffs", f"{len(takeoffs):,}")
+c[1].metric("Landings", f"{len(landings):,}")
+if len(pairs):
+    c[2].metric("Avg flight duration", fmt_duration(pairs["duration_min"].mean()),
+                help=f"Takeoff → landing, from {len(pairs)} flight(s) where both were observed.")
+else:
+    c[2].metric("Avg flight duration (tracked)", fmt_duration(flights["duration_min"].mean()),
+                help="No flight had both takeoff and landing observed; this is first-to-last sighting "
+                     "time, which is shorter than the real flight when coverage is partial.")
+c[3].metric("Icing encounters", f"{len(encounters):,}",
+            help="Flights that crossed an icing SIGMET/AIRMET area or passed near an icing pilot report. "
+                 "Model-only icing potential is not counted here (see the Icing tab).")
+
+c = st.columns(4)
+c[0].metric("Avg crosswind at takeoff", fmt_kt(wind_to["crosswind_kt"].mean()),
+            help=f"Mean steady crosswind on the runway used, from {len(wind_to)} takeoff(s) with runway "
+                 f"confidence ≥ {min_conf} and a METAR.")
+c[1].metric("Avg crosswind at landing", fmt_kt(wind_ldg["crosswind_kt"].mean()),
+            help=f"From {len(wind_ldg)} landing(s) with runway confidence ≥ {min_conf} and a METAR.")
+c[2].metric(f"Takeoffs with ≥ {threshold} kt crosswind", share(strong_to, len(wind_to)),
+            help="Count and share of the takeoffs with a rated crosswind.")
+c[3].metric(f"Landings with ≥ {threshold} kt crosswind", share(strong_ldg, len(wind_ldg)),
+            help="Count and share of the landings with a rated crosswind.")
+st.caption(
+    f"Max crosswind: takeoff {fmt_kt(wind_to['crosswind_kt'].max())}, landing {fmt_kt(wind_ldg['crosswind_kt'].max())}"
+    f" · model-only icing potential: {len(icing) - len(encounters):,} flight(s)"
+    f" · tracked flights: {len(flights):,} (avg {fmt_duration(flights['duration_min'].mean())} first-to-last sighting)"
+)
+
+tab_time, tab_wind, tab_ice, tab_flights, tab_break = st.tabs(
+    ["Over time", "Crosswind", "Icing", "Flight duration", "Breakdown"]
+)
+
+# ---------------------------------------------------------------- over time
+with tab_time:
+    if events.empty and icing.empty:
+        st.info("No takeoffs, landings or icing data for these filters.")
+    else:
+        ev = events.assign(period=bucket(events["time"], grain), Event=events["event"].map(EVENT_LABEL))
+        periods = pd.Series(sorted(pd.concat([ev["period"], bucket(icing["time"], grain)]).unique()))
+        counts = (
+            ev.groupby(["period", "Event"]).size()
+            .reindex(pd.MultiIndex.from_product([periods, ["Takeoff", "Landing"]], names=["period", "Event"]), fill_value=0)
+            .rename("count").reset_index()
+        )
+        counts["Period"] = period_label(counts["period"], grain)
+        st.subheader(f"Takeoffs and landings per {grain.lower()}")
+        show_bars(
+            alt.Chart(counts).mark_bar(cornerRadiusTopLeft=4, cornerRadiusTopRight=4).encode(
+                x=alt.X("Period:O", title=None, axis=alt.Axis(labelAngle=0), scale=period_axis(len(periods))),
+                xOffset=alt.XOffset("Event:N", sort=["Takeoff", "Landing"]),
+                y=alt.Y("count:Q", title="Events"),
+                color=alt.Color("Event:N", scale=EVENT_SCALE, legend=alt.Legend(orient="top", title=None)),
+                tooltip=["Period", "Event", alt.Tooltip("count:Q", title="Count")],
+            ).properties(height=280),
+            len(periods),
+        )
+
+        wv = wind.assign(period=bucket(wind["time"], grain), Event=wind["event"].map(EVENT_LABEL))
+        avg = wv.groupby(["period", "Event"])["crosswind_kt"].agg(["mean", "max", "size"]).reset_index()
+        avg["Period"] = period_label(avg["period"], grain)
+        left, right = st.columns(2)
+        with left:
+            st.subheader("Average crosswind")
+            if avg.empty:
+                st.info("No events with a confident runway and a METAR.")
+            else:
+                base = alt.Chart(avg).encode(
+                    x=alt.X("Period:O", title=None, axis=alt.Axis(labelAngle=0)),
+                    y=alt.Y("mean:Q", title="Avg crosswind (kt)"),
+                    color=alt.Color("Event:N", scale=EVENT_SCALE, legend=alt.Legend(orient="top", title=None)),
+                    tooltip=["Period", "Event", alt.Tooltip("mean:Q", title="Avg kt", format=".1f"),
+                             alt.Tooltip("max:Q", title="Max kt", format=".1f"), alt.Tooltip("size:Q", title="Events")],
+                )
+                st.altair_chart((base.mark_line(strokeWidth=2) + base.mark_point(size=64, filled=True))
+                                .properties(height=240), width="stretch")
+        with right:
+            st.subheader("Icing encounters")
+            ic = encounters.assign(period=bucket(encounters["time"], grain)) if len(encounters) else None
+            if ic is None or ic.empty:
+                st.info("No icing encounters for these filters.")
+            else:
+                per = ic.groupby("period").size().rename("Flights").reset_index()
+                per["Period"] = period_label(per["period"], grain)
+                show_bars(
+                    alt.Chart(per).mark_bar(cornerRadiusTopLeft=4, cornerRadiusTopRight=4, color=ICING_COLOR).encode(
+                        x=alt.X("Period:O", title=None, axis=alt.Axis(labelAngle=0), scale=period_axis(len(per))),
+                        y=alt.Y("Flights:Q", title="Flights"),
+                        tooltip=["Period", "Flights"],
+                    ).properties(height=240),
+                    len(per), 120,
+                )
+        with st.expander("Table view"):
+            st.dataframe(counts.pivot_table(index="Period", columns="Event", values="count"), width="stretch")
+
+# ---------------------------------------------------------------- crosswind
+with tab_wind:
+    if wind.empty:
+        st.info("No takeoffs/landings with a confidently identified runway and a METAR for these filters.")
+    else:
+        dist = (
+            wind.assign(Event=wind["event"].map(EVENT_LABEL))
+            .groupby(["Event", "crosswind_category"]).size().rename("n").reset_index()
+        )
+        dist["share"] = dist["n"] / dist.groupby("Event")["n"].transform("sum")
+        st.subheader("Crosswind distribution")
+        show_bars(
+            alt.Chart(dist).mark_bar(cornerRadiusTopLeft=4, cornerRadiusTopRight=4).encode(
+                x=alt.X("crosswind_category:N", sort=CATEGORY_ORDER, title=None, axis=alt.Axis(labelAngle=0),
+                        scale=period_axis(dist["crosswind_category"].nunique())),
+                xOffset=alt.XOffset("Event:N", sort=["Takeoff", "Landing"]),
+                y=alt.Y("share:Q", title="Share of events", axis=alt.Axis(format="%")),
+                color=alt.Color("Event:N", scale=EVENT_SCALE, legend=alt.Legend(orient="top", title=None)),
+                tooltip=["Event", alt.Tooltip("crosswind_category:N", title="Crosswind"),
+                         alt.Tooltip("n:Q", title="Events"), alt.Tooltip("share:Q", title="Share", format=".0%")],
+            ).properties(height=260),
+            dist["crosswind_category"].nunique(), 180,
+        )
+
+        st.subheader("By airport")
+        by_airport = (
+            wind.groupby(["airport_ident", "airport_name", "airport_country", "event"])["crosswind_kt"]
+            .agg(["size", "mean", "max"]).unstack("event")
+        )
+        by_airport.columns = [f"{stat} {kind}" for stat, kind in by_airport.columns]
+        by_airport = by_airport.rename(columns={
+            "size takeoff": "Takeoffs", "size landing": "Landings",
+            "mean takeoff": "Avg xwind TO (kt)", "mean landing": "Avg xwind LDG (kt)",
+            "max takeoff": "Max xwind TO (kt)", "max landing": "Max xwind LDG (kt)",
+        }).reset_index().rename(columns={"airport_ident": "Airport", "airport_name": "Name", "airport_country": "Country"})
+        st.dataframe(by_airport.round(1), width="stretch", hide_index=True)
+
+        st.subheader("Strongest crosswinds")
+        top = with_aircraft(wind.sort_values("crosswind_kt", ascending=False).head(100), aircraft)
+        st.dataframe(
+            top.assign(Event=top["event"].map(EVENT_LABEL), Time=top["time"].dt.strftime("%Y-%m-%d %H:%M"))[[
+                "Time", "Event", "callsign", "registration", "typecode", "airport_ident", "runway",
+                "wdir", "wspd", "wgst", "crosswind_kt", "crosswind_from", "gust_crosswind_kt", "headwind_kt",
+                "runway_confidence", "rawOb",
+            ]].rename(columns={
+                "callsign": "Callsign", "registration": "Reg.", "typecode": "Type", "airport_ident": "Airport",
+                "runway": "Runway", "wdir": "Wind dir", "wspd": "Wind kt", "wgst": "Gust kt",
+                "crosswind_kt": "Crosswind kt", "crosswind_from": "From", "gust_crosswind_kt": "Gust xwind kt",
+                "headwind_kt": "Headwind kt", "runway_confidence": "Runway conf.", "rawOb": "METAR",
+            }),
+            width="stretch", hide_index=True,
+        )
+        st.caption("Headwind below zero is a tailwind. Crosswind uses the METAR's 2/10-minute mean wind; "
+                   "gust crosswind uses the reported gust.")
+
+# ---------------------------------------------------------------- icing
+with tab_ice:
+    if icing.empty:
+        st.info("No icing data for these filters. Icing needs raw snapshots and `build_day.py` within 15 days.")
+    else:
+        c = st.columns(4)
+        c[0].metric("Encounters (reports/advisories)", f"{len(encounters):,}")
+        c[1].metric("Near an icing pilot report", f"{(icing['n_icing_pireps_nearby'] > 0).sum():,}")
+        c[2].metric("Likely filed the report", f"{icing['possible_pirep_reporter'].fillna(False).astype(bool).sum():,}")
+        c[3].metric("Model potential only", f"{len(icing) - len(encounters):,}")
+        show_model = st.toggle("Include model-only icing potential", value=False)
+        table = icing if show_model else encounters
+        table = with_aircraft(table.sort_values(["max_severity_rank", "n_icing_pireps_nearby"], ascending=False), aircraft)
+        st.dataframe(
+            table.assign(
+                Severity=table["max_severity_rank"].map(SEVERITY),
+                Time=table["time"].dt.strftime("%Y-%m-%d %H:%M"),
+            )[[
+                "Time", "callsign", "registration", "manufacturer", "typecode", "operator", "Severity", "sources",
+                "n_advisory_areas", "n_icing_pireps_nearby", "possible_pirep_reporter", "model_minutes_in_icing",
+                "min_alt_ft", "max_alt_ft",
+            ]].rename(columns={
+                "callsign": "Callsign", "registration": "Reg.", "manufacturer": "Manufacturer", "typecode": "Type",
+                "operator": "Operator", "sources": "Evidence", "n_advisory_areas": "Icing areas crossed",
+                "n_icing_pireps_nearby": "Icing PIREPs nearby", "possible_pirep_reporter": "Likely reporter",
+                "model_minutes_in_icing": "Model icing (min)", "min_alt_ft": "Min alt (ft)", "max_alt_ft": "Max alt (ft)",
+            }),
+            width="stretch", hide_index=True,
+        )
+        st.caption("ADS-B cannot show ice accretion: these flights flew through airspace where icing was "
+                   "forecast or reported. Details per evidence item: data/icing/icing_exposures_DATE.csv.")
+
+# ---------------------------------------------------------------- durations
+with tab_flights:
+    if pairs.empty:
+        st.info("No flight had both its takeoff and landing observed for these filters. "
+                f"Tracked flights (first to last sighting): {len(flights):,}, "
+                f"average {fmt_duration(flights['duration_min'].mean())}.")
+    else:
+        left, right = st.columns([3, 2])
+        with left:
+            st.subheader("Flight duration (takeoff → landing)")
+            st.altair_chart(
+                alt.Chart(pairs).mark_bar(cornerRadiusTopLeft=4, cornerRadiusTopRight=4, color=EVENT_COLORS[0]).encode(
+                    x=alt.X("duration_min:Q", bin=alt.Bin(maxbins=30), title="Minutes"),
+                    y=alt.Y("count():Q", title="Flights"),
+                    tooltip=[alt.Tooltip("duration_min:Q", bin=alt.Bin(maxbins=30), title="Minutes"),
+                             alt.Tooltip("count():Q", title="Flights")],
+                ).properties(height=260),
+                width="stretch",
+            )
+        with right:
+            st.subheader("Routes")
+            routes = (
+                pairs.groupby(["from_airport", "to_airport"])["duration_min"].agg(["size", "mean"])
+                .reset_index().sort_values("size", ascending=False)
+                .rename(columns={"from_airport": "From", "to_airport": "To", "size": "Flights", "mean": "Avg min"})
+            )
+            st.dataframe(routes.round(1), width="stretch", hide_index=True, height=260)
+        st.caption(f"{len(pairs)} flight(s) with both takeoff and landing observed. Tracked flights "
+                   f"(first to last sighting, includes partial coverage): {len(flights):,}, "
+                   f"average {fmt_duration(flights['duration_min'].mean())}.")
+
+# ---------------------------------------------------------------- breakdown
+with tab_break:
+    dims = {"Manufacturer": "manufacturer", "Aircraft type": "typecode", "Registration country": "origin_country",
+            "Operator": "operator", "Aircraft": "label", "Airport (takeoffs/landings only)": "airport_ident"}
+    dim_name = st.selectbox("Break down by", list(dims))
+    dim = dims[dim_name]
+    a = aircraft[["icao24", "manufacturer", "typecode", "operator", "label"]]
+
+    def keyed(df: pd.DataFrame) -> pd.DataFrame:
+        out = df.drop(columns=[c for c in ("manufacturer", "typecode", "operator", "label") if c in df]).merge(a, on="icao24", how="left")
+        if dim == "origin_country" and "origin_country" not in out:
+            out = out.merge(aircraft[["icao24", "origin_country"]], on="icao24", how="left")
+        if dim in out:
+            out[dim] = out[dim].fillna(UNKNOWN)
+        return out
+
+    ev_k, wind_k = keyed(events), keyed(wind)
+    parts = [
+        ev_k.groupby([dim, "event"]).size().unstack("event").reindex(columns=["takeoff", "landing"])
+        .rename(columns={"takeoff": "Takeoffs", "landing": "Landings"}),
+        wind_k.groupby([dim, "event"])["crosswind_kt"].mean().unstack("event").reindex(columns=["takeoff", "landing"])
+        .rename(columns={"takeoff": "Avg xwind TO (kt)", "landing": "Avg xwind LDG (kt)"}),
+        wind_k[wind_k["crosswind_kt"] >= threshold].groupby(dim).size().rename(f"Events ≥ {threshold} kt"),
+    ]
+    if dim != "airport_ident":
+        if len(encounters):
+            parts.append(keyed(encounters).groupby(dim).size().rename("Icing encounters"))
+        if len(pairs):
+            pk = keyed(pairs).groupby(dim)["duration_min"]
+            parts += [pk.size().rename("Flights (TO→LDG)"), pk.mean().rename("Avg duration (min)")]
+    table = pd.concat(parts, axis=1)
+    table = table.fillna({c: 0 for c in table.columns if not c.startswith(("Avg",))})
+    table = table.sort_values("Takeoffs", ascending=False) if "Takeoffs" in table else table
+    st.dataframe(table.round(1).reset_index().rename(columns={dim: dim_name}), width="stretch", hide_index=True)
+    if dim == "airport_ident":
+        st.caption("Icing and duration are per flight, not per airport, so they're left out here.")

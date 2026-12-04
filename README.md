@@ -1,0 +1,305 @@
+# Aircraft Data Science
+
+Three independent data collectors, each writing into its own `data/` subfolder:
+
+- **`aircraft_tracker/`** — logs every flight seen globally (or in a region
+  you choose), day by day, via the [OpenSky Network](https://opensky-network.org/)
+  API. See below.
+- **`metar_tracker/`** — pulls airport weather observations (METARs) from
+  NOAA's free [Aviation Weather Data API](https://aviationweather.gov/data/api/).
+- **`accidents_tracker/`** — scrapes [BEA](https://bea.aero/)'s public
+  "notified events" (accidents/incidents) search, worldwide, not just France.
+
+## Setup
+
+```bash
+pip install -r requirements.txt
+cp .env.example .env
+```
+
+---
+
+## 1. Flight tracker (OpenSky)
+
+Anonymous access works out of the box with 400 request-credits/day. A
+global poll costs 4 credits and a box of 25 sq° or less costs 1, so
+anonymous global tracking allows one poll every ~15 minutes. With a free
+account you get 4000 credits/day:
+
+1. Register at <https://opensky-network.org> and confirm your email.
+2. Log in, open your account page and create an **API client**. Copy the
+   client id and secret.
+3. `cp .env.example .env` and fill in `OPENSKY_CLIENT_ID` / `OPENSKY_CLIENT_SECRET`.
+4. Run `python main.py --once`. The "anonymous mode" warning should be gone.
+
+If `--interval` is left out, `main.py` picks the shortest interval that fits
+your daily credits (at least 5 minutes). If the credits run out anyway,
+it sleeps until OpenSky allows requests again instead of crashing.
+
+### Running
+
+```bash
+# Continuous polling at the safe default (anonymous + global: every 15 min)
+python main.py
+
+# With an authenticated client, poll more often
+python main.py --interval 90
+
+# Limit to a region: lamin,lomin,lamax,lomax (here, roughly Brazil)
+python main.py --bbox="-34,-74,5,-34"
+
+# One-off poll, e.g. for a cron job
+python main.py --once
+```
+
+Stop with Ctrl+C — in-progress flights are flushed to disk before exit.
+
+#### How "flights" are derived
+
+There's no single global feed of flight plans; OpenSky only reports where
+each aircraft (by ICAO24 address) is *right now*. This tracker polls that
+feed repeatedly and treats consecutive sightings of the same aircraft as one
+flight, closing it out once the aircraft hasn't been seen for
+`--gap-minutes` (default 15). A flight record captures first/last
+position, altitude range, callsign, origin country, and duration.
+
+Shorter poll `--interval` gives more accurate flight boundaries and
+altitude/track detail, at the cost of more API credits.
+
+### Output
+
+- `data/flights/flights_YYYY-MM-DD.csv` — one row per flight, keyed by the
+  UTC date it started. This is the main dataset for analysis.
+- `data/takeoffs/takeoffs_YYYY-MM-DD.csv` — detected takeoffs: either an
+  on-ground → airborne transition between two polls (`ground_to_air`) or an
+  aircraft first seen low and climbing (`first_seen_climbing`).
+- `data/landings/landings_YYYY-MM-DD.csv` — detected landings: an airborne →
+  on-ground transition (`air_to_ground`) or a flight whose last sighting was
+  low and descending (`last_seen_descending`; receivers often lose aircraft on
+  short final). Rebuild both from raw snapshots with
+  `python extract_events.py YYYY-MM-DD`.
+- `data/raw/YYYY-MM-DD/snapshot_HHMMSS.parquet` — raw state-vector snapshots
+  (optional, controlled by `--raw-every`), useful if you want full
+  trajectories rather than just flight summaries.
+
+### Analysis
+
+```bash
+python analyze_day.py 2026-09-27
+```
+
+Or load directly in pandas/Jupyter:
+
+```python
+import pandas as pd
+df = pd.read_csv("data/flights/flights_2026-09-27.csv")
+```
+
+---
+
+## 2. METAR weather (NOAA)
+
+No signup needed — NOAA's Data API is free and open. Rate limit is 100
+requests/minute, and historical lookback tops out at 15 days per NOAA's
+retention window.
+
+```bash
+# One-off pull of the last 2 hours for a few airports
+python fetch_metar.py --stations KJFK,LFPG,EGLL --once
+
+# Continuous polling every 30 minutes (METARs are issued ~hourly)
+python fetch_metar.py --stations KJFK,LFPG,EGLL --interval 1800
+
+# Backfill as much history as the API allows (up to 15 days back)
+python fetch_metar.py --stations KJFK --hours 360 --once
+```
+
+Output: `data/metar/metar_YYYY-MM-DD.csv`, one row per station observation,
+including the raw METAR string (`rawOb`) alongside parsed fields (temp,
+dewpoint, wind, visibility, altimeter, sky condition text, etc.).
+
+Cross-referencing with the flight tracker: match on ICAO airport code and
+nearest `obsTime` to a flight's departure/arrival estimate.
+
+---
+
+## 2b. Crosswind at takeoff and landing (flights × METAR)
+
+```bash
+python analyze_crosswind.py 2026-12-03                       # default: flag >= 10 kt
+python analyze_crosswind.py 2026-12-03 --threshold 15 --min-confidence high
+python analyze_crosswind.py 2026-12-03 --kind landing
+```
+
+Output: `data/crosswind/crosswind_takeoffs_DATE.csv` and
+`crosswind_landings_DATE.csv`. Landings use the same steps; an aircraft last
+seen descending is matched to the airport ahead of it where a 3° glide path
+from its height would end, and the runway comes from the landing rollout or
+final-approach track.
+
+For each detected takeoff it:
+
+1. Finds the departure airport (nearest airport to the last on-ground
+   position, or to the first low climbing position) using
+   [OurAirports](https://ourairports.com/data/) data, downloaded once into
+   `data/reference/` (~17 MB, refreshed monthly).
+2. Picks the runway end whose heading best matches the aircraft's track —
+   the on-ground track if it was caught on the takeoff roll (>50 kt),
+   otherwise the first airborne track.
+3. Takes the latest METAR at that airport issued up to 90 min before
+   takeoff, and computes crosswind / headwind (negative = tailwind) / gust
+   crosswind on that runway. Variable winds (`VRB`, `180V250`) get a
+   worst-case `max_crosswind_kt`.
+
+**Accuracy depends heavily on poll rate.** At the default 5-minute global
+interval, most aircraft are already several km out and turning by the
+first airborne sample, so the runway guess is often unreliable — check
+`runway_confidence` (`high` / `medium` / `low`) and `track_runway_diff_deg`.
+For a real crosswind study, poll a small region often, e.g. with a free
+OpenSky account (a box ≤ 25 sq° costs 1 credit, so 4000 polls/day):
+
+```bash
+python main.py --bbox="50.9,-1.0,52.1,0.8" --interval 22   # London airports
+```
+
+Other caveats: METAR wind is a 2-minute (10-minute in some regions) mean
+at the observation time, not the wind at the exact moment of rotation;
+parallel runways (27L/27R) can't be told apart by heading, which doesn't
+change the crosswind; runways with `runway_heading_source = ident_magnetic`
+only have a runway number (magnetic), so their heading may be off by the
+local magnetic declination; METARs older than 15 days must come from the
+local cache built by `fetch_metar.py`.
+
+---
+
+## 2c. Icing exposure (trajectories × icing reports)
+
+```bash
+python analyze_icing.py 2026-12-04              # all evidence sources
+python analyze_icing.py 2026-12-04 --no-model   # reports/advisories only
+```
+
+ADS-B can't show whether an aircraft actually picked up ice, so this flags
+flights that flew **through airspace where icing was reported or likely**.
+It uses the raw snapshots in `data/raw/DATE` and these evidence sources:
+
+| kind | source | coverage | meaning |
+|---|---|---|---|
+| `area` | International icing SIGMETs | worldwide | severe icing forecast/observed in a polygon, altitude band and time window |
+| `area` | US SIGMET/AIRMET, G-AIRMET | USA | moderate or severe icing areas (G-AIRMET snapshots, each valid ±1.5 h) |
+| `report` | PIREPs / AIREPs with icing | mostly N. America | a pilot reported icing at that point, level and time |
+| `model` | Open-Meteo temperature/RH | worldwide | supercooled (−20…0 °C) and near-saturated (RH ≥ 85 %) air at flight level, i.e. *potential* icing |
+
+Matching rules:
+- **area:** the position is inside the polygon, between its base and top,
+  during its validity time.
+- **report:** within 40 km (`--pirep-radius-km`) and ±60 min of the report,
+  and in the reported icing layer ±1000 ft (or ±2000 ft of the reporting
+  aircraft's level if no layer is given).
+- **possible reporter:** a flight within 10 km, 10 min and 1000 ft of a
+  report is flagged `possible_reporter`. It may be the aircraft that filed
+  it; compare `pirep_aircraft_type`.
+
+Positions are interpolated every 2 min (`--step`) between polls, so that
+long poll intervals don't skip over small areas.
+
+Output:
+- `data/icing/icing_exposures_DATE.csv`: one row per flight × evidence,
+  with entry/exit time, altitudes and the raw SIGMET/PIREP text.
+- `data/icing/icing_flights_DATE.csv`: one row per flight, ranked by
+  severity (1 trace … 4 moderate … 6 severe; 0 = model only).
+
+Caveats:
+- NOAA keeps reports for ~15 days. Run the analysis within that window; the
+  reports are then cached in `data/icing_wx/`.
+- PIREPs are dense over the US and sparse elsewhere. Outside the US, mostly
+  SIGMETs and the model apply.
+- The model rule over-flags a lot: treat it as "conditions allowed icing",
+  never as an encounter.
+- Open-Meteo is free for non-commercial use. Each 0.5° grid cell is one
+  location request, capped by `--model-max-locations` (default 1000).
+- Altitudes are barometric and SIGMET levels are flight levels, which is
+  consistent above the transition altitude and approximate below it.
+
+---
+
+## 2d. Daily build and interactive panel
+
+Process each finished day once (within 15 days, while NOAA still has the
+METARs and pilot reports), e.g. from cron shortly after midnight UTC:
+
+```bash
+python build_day.py yesterday      # events -> crosswind (takeoff + landing) -> icing
+```
+
+Then open the panel (a local web app):
+
+```bash
+streamlit run dashboard.py
+```
+
+Filter by period, manufacturer, aircraft type, registration country, airport
+country, specific aircraft (registration · type · ICAO24) and callsign. It
+shows takeoff/landing counts, average crosswind at takeoff and landing,
+strong-crosswind share, icing encounters and average flight duration, over
+time and broken down by manufacturer, type, country, operator, aircraft or
+airport.
+
+- Manufacturer/type/registration come from the
+  [OpenSky aircraft database](https://opensky-network.org/datasets/metadata/)
+  (~110 MB download once, cached as `data/reference/aircraft_db.parquet`).
+- **Flight duration** is takeoff → landing for flights where both were
+  observed; otherwise the panel falls back to first-to-last sighting.
+- **Icing encounters** count flights through icing SIGMET/AIRMET areas or
+  near icing pilot reports; model-only potential is shown separately.
+
+### Public version (GitHub Pages)
+
+`docs/index.html` is a static twin of the panel (same filters and metrics,
+computed in the browser), published at
+<https://g-claudino.github.io/flight-ops-panel/>. To update it after
+processing new days:
+
+```bash
+python export_site.py --last-days 60   # writes docs/data/
+git add docs && git commit -m "Update site data" && git push
+```
+
+Everything in `docs/data/` is public: callsigns, ICAO24 addresses,
+crosswind and icing results. Raw data in `data/` is never committed.
+
+---
+
+## 3. Accident reports (BEA)
+
+[BEA](https://bea.aero/) (France's aviation accident investigation bureau)
+doesn't publish an official API or bulk dataset for its "notified events"
+database — this scrapes the same public search results a browser gets, so
+**treat it as a best-effort starting point, not a stable integration**; it
+can break if BEA changes their site. See `accidents_tracker/bea_client.py`
+for exactly how it works (it drives their real search form and follows
+real pagination links rather than guessing URLs).
+
+The database itself is global — BEA tracks notified events from many
+countries' investigation authorities (NTSB, BFU, CENIPA, etc.), not just
+France.
+
+```bash
+# All notified events in 2024-2025
+python fetch_bea_accidents.py --year-from 2024 --year-to 2025
+
+# Filter by registration/location text, capped to 3 pages (useful for testing)
+python fetch_bea_accidents.py --year-from 2026 --year-to 2026 --subject F-GX --max-pages 3
+```
+
+Output: `data/accidents/bea_events_{year_from}_{year_to}.csv`, one row per
+event, with columns including `event_date`, `event_type` (Accident /
+Incident / Serious incident), `aircraft_category`, `operation_type`,
+`responsable_entity`, `operator`, `description`, and `detail_url` (link to
+BEA's full write-up).
+
+The filter only has year-level granularity server-side (BEA's own search UI
+is a year-range slider); filter further on `event_date` client-side in
+pandas if you need a specific day range. Be polite with `--delay` (default
+1s between page requests) — this endpoint is not designed for bulk/high
+frequency use.
