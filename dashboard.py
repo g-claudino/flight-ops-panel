@@ -198,9 +198,11 @@ else:
     c[2].metric("Avg flight duration (tracked)", fmt_duration(flights["duration_min"].mean()),
                 help="No flight had both takeoff and landing observed; this is first-to-last sighting "
                      "time, which is shorter than the real flight when coverage is partial.")
-c[3].metric("Icing encounters", f"{len(encounters):,}",
-            help="Flights that crossed an icing SIGMET/AIRMET area or passed near an icing pilot report. "
-                 "Model-only icing potential is not counted here (see the Icing tab).")
+c[3].metric("Flights with icing encounters", f"{len(encounters):,}",
+            help="Airborne flights that crossed an icing SIGMET/AIRMET area or passed near an icing pilot "
+                 "report, whether or not their takeoff or landing was observed (icing happens en route, "
+                 "so this can exceed takeoffs + landings). Model-only icing potential is not counted "
+                 "(see the Icing tab).")
 
 c = st.columns(4)
 c[0].metric("Avg crosswind at takeoff", fmt_kt(wind_to["crosswind_kt"].mean()),

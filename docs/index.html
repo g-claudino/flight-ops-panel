@@ -461,7 +461,7 @@ async function update() {
     ["Landings", landings.length.toLocaleString(), ""],
     pairs.length ? ["Avg flight duration", fmtDur(durPairs), `takeoff → landing, ${pairs.length} flight(s)`]
                  : ["Avg flight duration (tracked)", fmtDur(mean(flights.map((r) => r.dur))), "first to last sighting"],
-    ["Icing encounters", encounters.length.toLocaleString(), "icing areas or pilot reports"],
+    ["Flights with icing encounters", encounters.length.toLocaleString(), "airborne flights, takeoff/landing not needed"],
     ["Avg crosswind at takeoff", fmtKt(mean(windTo)), `${windTo.length} rated takeoff(s)`],
     ["Avg crosswind at landing", fmtKt(mean(windLdg)), `${windLdg.length} rated landing(s)`],
     [`Takeoffs with ≥ ${f.threshold} kt crosswind`, share(strongTo, windTo.length), `max ${fmtKt(max(windTo))}`],
