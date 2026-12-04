@@ -271,9 +271,9 @@ def build_pdf(content: ReportContent, sections: list[str], source: str = "") -> 
         para("Headwind below zero is a tailwind. Crosswind uses the METAR's mean wind; gust crosswind uses the reported gust.", 7.5)
         chart_row(prep_row(["ref"], CW))
         table("ref")
-        para("Reference values: maximum demonstrated crosswind (or Boeing guideline where none is published), dry runway, "
-             "from secondary sources; check against the AFM/FCOM. With gust-inclusive references the gust crosswind is "
-             "compared. Not an operating limit.", 7.5)
+        para("Reference values: maximum demonstrated crosswind, dry runway. Source TCDS = read from a type certificate data "
+             "sheet; secondary = AFM/FCOM/POH value as quoted elsewhere; assumed = copied from a sibling variant. With "
+             "gust-inclusive references the gust crosswind is compared. Not an operating limit.", 7.5)
     if "ice" in want:
         section(content.ice_title)
         if content.ice_line:
@@ -282,6 +282,7 @@ def build_pdf(content: ReportContent, sections: list[str], source: str = "") -> 
         table("verif")
         para("Forecast vs observed: all pilot reports in the period (aircraft filters don't apply). PODy = share of icing "
              "reports inside a valid advisory at their level; PODn = share of no-icing reports outside; TSS = PODy + PODn - 1; "
+             "POFD/PSS (MOG) = NOAA GSD-50 scoring (lighter or no-icing report inside = false alarm; PSS = PODy MOD+ - POFD); "
              "covered % = share of the contiguous-US area/airspace inside the product. Method after Brown et al. (1997), "
              "Weather and Forecasting 12, 890-914.", 7.5)
     if "dur" in want:

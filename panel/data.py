@@ -166,7 +166,7 @@ def add_crosswind_reference(events: pd.DataFrame, aircraft: pd.DataFrame) -> pd.
     pct_of_ref: xw_vs_ref_kt as a percentage of ref_kt."""
     ref = pd.read_csv(CROSSWIND_REFERENCE).rename(columns={
         "family": "ref_family", "gust_included": "ref_gust_included", "kind": "ref_kind",
-        "confidence": "ref_confidence", "source_note": "ref_source",
+        "confidence": "ref_confidence", "source_type": "ref_source_type", "source": "ref_source",
     })
     e = events.merge(aircraft[["icao24", "typecode"]], on="icao24", how="left").merge(ref, on="typecode", how="left")
     e["ref_kt"] = np.where(e["event"] == "takeoff", e["takeoff_kt"], e["landing_kt"])

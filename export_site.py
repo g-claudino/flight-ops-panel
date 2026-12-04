@@ -114,7 +114,7 @@ def main() -> None:
         }),
         "airports": {k: [v["airport_name"], v["airport_country"]] for k, v in airports.iterrows()},
         "crosswind_ref": {
-            r.typecode: [r.family, r.takeoff_kt, r.landing_kt, r.gust_included, r.kind, r.confidence]
+            r.typecode: [r.family, r.takeoff_kt, r.landing_kt, r.gust_included, r.kind, r.confidence, r.source_type]
             for r in pd.read_csv(CROSSWIND_REFERENCE).itertuples()
         },
     }

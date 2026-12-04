@@ -145,6 +145,11 @@ with st.sidebar:
         help="How sure we are about which runway was used. Low-confidence events are left out of crosswind averages.",
     )
     threshold = st.slider("Strong crosswind from (kt)", 5, 30, 10)
+    tcds_only = st.checkbox(
+        "TCDS-sourced references only", value=False,
+        help="Compare only against maximum demonstrated crosswinds published in a type certificate data sheet. "
+             "Most types' TCDS just refer to the flight manual, so few types have one.",
+    )
 
     if data.pending_days:
         st.warning("Not yet processed: " + ", ".join(data.pending_days) + ". Run `python build_day.py DATE`.")
@@ -381,9 +386,12 @@ with tab_wind:
 
         st.subheader("Compared with the maximum demonstrated crosswind")
         rated = wind[wind["pct_of_ref"].notna()]
+        if tcds_only:
+            rated = rated[rated["ref_source_type"] == "TCDS"]
         if rated.empty:
             st.info("None of these events is by an aircraft type in the reference table "
-                    "(crosswind_analysis/max_demonstrated_crosswind.csv).")
+                    "(crosswind_analysis/max_demonstrated_crosswind.csv)"
+                    + (" with a TCDS-sourced value." if tcds_only else "."))
             REPORT.charts["ref"] = ChartItem("Crosswind as % of maximum demonstrated, by type",
                                              empty="No events by a type with a reference value.")
         else:
@@ -414,20 +422,23 @@ with tab_wind:
                 Event=top_ref["event"].map(EVENT_LABEL), Time=top_ref["time"].dt.strftime("%Y-%m-%d %H:%M"),
             )[[
                 "Time", "Event", "callsign", "registration", "typecode", "airport_ident", "runway", "wdir", "wspd",
-                "wgst", "xw_vs_ref_kt", "ref_kt", "pct_of_ref", "ref_kind", "ref_gust_included", "ref_confidence",
+                "wgst", "xw_vs_ref_kt", "ref_kt", "pct_of_ref", "ref_kind", "ref_gust_included", "ref_source_type",
+                "ref_confidence",
             ]].rename(columns={
                 "callsign": "Callsign", "registration": "Reg.", "typecode": "Type", "airport_ident": "Airport",
                 "runway": "Runway", "wdir": "Wind dir", "wspd": "Wind kt", "wgst": "Gust kt",
                 "xw_vs_ref_kt": "Crosswind used (kt)", "ref_kt": "Reference (kt)", "pct_of_ref": "% of reference",
-                "ref_kind": "Reference type", "ref_gust_included": "Gusts incl.", "ref_confidence": "Ref. confidence",
+                "ref_kind": "Reference type", "ref_gust_included": "Gusts incl.", "ref_source_type": "Source",
+                "ref_confidence": "Ref. confidence",
             })
             REPORT.tables["ref"] = TableItem("Highest crosswind relative to the type's maximum demonstrated", ref_table)
             st.dataframe(ref_table, width="stretch", hide_index=True)
             st.caption(
-                "Reference values are maximum demonstrated crosswinds (or Boeing guidelines where no demonstrated "
-                "value is published), dry runway, compiled from secondary sources in "
-                "crosswind_analysis/max_demonstrated_crosswind.csv; check them against your AFM/FCOM. When the "
-                "reference includes gusts, the gust crosswind is compared. Not an operating limit."
+                "Reference values: maximum demonstrated crosswind, dry runway, from "
+                "crosswind_analysis/max_demonstrated_crosswind.csv. **Source**: *TCDS* = read from a type "
+                "certificate data sheet (only a few types publish it there; most TCDS refer to the AFM); "
+                "*secondary* = AFM/FCOM/POH value as quoted elsewhere; *assumed* = copied from a sibling variant. "
+                "When the reference includes gusts, the gust crosswind is compared. Not an operating limit."
             )
 
 # ---------------------------------------------------------------- icing
@@ -488,6 +499,7 @@ with tab_ice:
             "Icing reports": sc["n_yes"], "PODy": sc["PODy"],
             "MOD+ reports": sc["n_mod"], "PODy MOD+": sc["PODy_mod"],
             "No-icing reports": sc["n_no"], "PODn": sc["PODn"], "TSS": sc["TSS"],
+            "POFD (MOG)": sc["POFD_mog"], "PSS (MOG)": sc["PSS_mog"],
             "Area covered %": sc["area_pct"], "Airspace covered %": sc["volume_pct"],
         }).round(2)
         REPORT.tables["verif"] = TableItem("Forecast vs observed icing (pilot reports)", verif)
@@ -495,7 +507,9 @@ with tab_ice:
         st.caption(
             "All pilot reports in the period; aircraft filters don't apply. **PODy**: share of icing reports "
             "(light or worse) inside a valid advisory at their level. **PODn**: share of no-icing reports outside "
-            "every advisory. **TSS** = PODy + PODn − 1. **Covered %**: share of the contiguous-US area / airspace "
+            "every advisory. **TSS** = PODy + PODn − 1. **POFD / PSS (MOG)**: NOAA GSD-50 scoring for "
+            "moderate-or-greater forecasts: a lighter or no-icing report inside counts as a false alarm; "
+            "PSS = PODy MOD+ − POFD. **Covered %**: share of the contiguous-US area / airspace "
             "(surface–FL300) inside the product, time-averaged: a product covering everything would score PODy = 1, "
             "so read PODy together with coverage. Method after Brown et al. (1997), *Weather and Forecasting* 12, "
             "890–914. The model row applies the −20…0 °C and RH ≥ 85 % rule at each report's position and level."

@@ -140,6 +140,15 @@ def scores(counts: pd.DataFrame) -> pd.DataFrame:
         out["PODy_mod"] = out["hit_mod"] / out["n_mod"].replace(0, np.nan)
         out["PODn"] = out["correct_no"] / out["n_no"].replace(0, np.nan)
     out["TSS"] = out["PODy"] + out["PODn"] - 1
+    # NOAA GSD-50 (Wandishin & Etherton 2013) style, for products that forecast
+    # moderate-or-greater (MOG) icing: hit = MOG report inside; false alarm =
+    # lighter-than-MOG or no-icing report inside. POFD = false alarms / all
+    # non-MOG reports; PSS (Peirce skill score) = POD(MOG) - POFD.
+    non_mog = (out["n_yes"] - out["n_mod"]) + out["n_no"]
+    non_mog_inside = (out["hit_yes"] - out["hit_mod"]) + (out["n_no"] - out["correct_no"])
+    with np.errstate(invalid="ignore", divide="ignore"):
+        out["POFD_mog"] = non_mog_inside / non_mog.replace(0, np.nan)
+    out["PSS_mog"] = out["PODy_mod"] - out["POFD_mog"]
     return out
 
 

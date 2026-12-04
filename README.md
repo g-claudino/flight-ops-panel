@@ -135,9 +135,20 @@ python analyze_crosswind.py 2026-12-03 --kind landing
 event's crosswind by its aircraft type's maximum demonstrated crosswind, or by
 Boeing's guideline where no demonstrated value is published, from
 `crosswind_analysis/max_demonstrated_crosswind.csv`. When the reference
-includes gusts, the gust crosswind is used. The values come from secondary
-sources and carry a confidence column, so check them against the AFM/FCOM and
-edit the CSV. They are not operating limits.
+includes gusts, the gust crosswind is used. They are not operating limits.
+
+Each row has a `source_type`:
+- **`TCDS`:** read from a type certificate data sheet (UK CAA copies of
+  EASA TCDS). Few types publish the value there: of 40 TCDS checked, only the
+  A340 (UK.TC.A.00156) and the Dornier 228 (EASA.A.359) do. Most, like the
+  A330's (UK.TC.A.00044), say "refer to approved Aeroplane Flight Manual".
+- **`secondary`:** AFM/FCOM/POH values as quoted in accident reports and
+  pilot references.
+- **`assumed`:** copied from a sibling variant.
+
+Tick "TCDS-sourced references only" in either panel to restrict the comparison
+to TCDS values. Replace the other rows with AFM figures when you have access
+to them.
 
 Output: `data/crosswind/crosswind_takeoffs_DATE.csv` and
 `crosswind_landings_DATE.csv`. Landings use the same steps; an aircraft last
@@ -243,6 +254,11 @@ method (Brown et al., 1997, *Weather and Forecasting* 12, 890–914):
   at their reported level. **PODy MOD+** counts only moderate-or-greater reports.
 - **PODn:** share of "no icing" (NEG) reports outside every advisory.
 - **TSS** = PODy + PODn − 1.
+- **POFD / PSS (MOG):** the NOAA GSD-50 scoring (Wandishin & Etherton, 2013),
+  which directly verified G-AIRMETs against PIREPs. A lighter-than-moderate
+  or no-icing report inside the advisory counts as a false alarm, and
+  PSS = PODy MOD+ − POFD. GSD-50 found that G-AIRMETs capture ~60% of
+  moderate-or-greater reports (0-h lead, ~50% at 12 h) with POFD ~0.40.
 - **Area / airspace covered %:** how much of the contiguous US (surface–FL300)
   the product covered, time-averaged. A product that covered everything would
   score PODy = 1, so always read PODy together with coverage. Pilots must report

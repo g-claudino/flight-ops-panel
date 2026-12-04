@@ -164,6 +164,7 @@ h3.sect { font-size: 17px; margin: 22px 0 10px; }
       <label for="threshold">Strong crosswind from <b id="thresholdv">10</b> kt</label>
       <input type="range" id="threshold" min="5" max="30" value="10">
     </div>
+    <label class="toggle"><input type="checkbox" id="tcdsOnly"> TCDS-sourced references only</label>
     <button class="clear" id="reset">Reset filters</button>
   </aside>
 
@@ -196,8 +197,9 @@ h3.sect { font-size: 17px; margin: 22px 0 10px; }
       <div class="kpis" id="refKpis"></div>
       <div class="card"><h3>Average crosswind as % of maximum demonstrated, by type</h3><div class="chart" id="chartRef"></div></div>
       <div class="card"><h3>Highest crosswind relative to the type's maximum demonstrated</h3><div id="tblRef"></div>
-        <p class="note">Reference values are maximum demonstrated crosswinds (or Boeing guidelines where no demonstrated value is published),
-        dry runway, compiled from secondary sources and stored in <code>crosswind_analysis/max_demonstrated_crosswind.csv</code>; check them against the AFM/FCOM.
+        <p class="note">Reference values: maximum demonstrated crosswind, dry runway (<code>crosswind_analysis/max_demonstrated_crosswind.csv</code>).
+        <b>Source</b>: <i>TCDS</i> = read from a type certificate data sheet (few types publish it there; most TCDS refer to the flight manual);
+        <i>secondary</i> = AFM/FCOM/POH value as quoted elsewhere; <i>assumed</i> = copied from a sibling variant.
         When the reference includes gusts, the gust crosswind is compared. Not an operating limit.</p></div>
     </section>
 
@@ -209,6 +211,7 @@ h3.sect { font-size: 17px; margin: 22px 0 10px; }
       <div class="card"><h3>Forecast vs observed icing (pilot reports)</h3><div id="tblVerif"></div>
         <p class="note">All pilot reports in the period; aircraft filters don't apply. <b>PODy</b>: share of icing reports (light or worse) inside a valid
         advisory at their level. <b>PODn</b>: share of no-icing reports outside every advisory. <b>TSS</b> = PODy + PODn − 1.
+        <b>POFD / PSS (MOG)</b>: NOAA GSD-50 scoring for moderate-or-greater forecasts (a lighter or no-icing report inside is a false alarm; PSS = PODy MOD+ − POFD).
         <b>Covered %</b>: share of the contiguous-US area / airspace (surface–FL300) inside the product, time-averaged; a product covering
         everything would score PODy = 1, so read PODy together with coverage. Method after Brown et al. (1997), <i>Weather and Forecasting</i> 12, 890–914.</p></div>
     </section>
@@ -313,10 +316,11 @@ const label = {takeoff: "Takeoff", landing: "Landing"};
 function withRef(e) {
   const r = (S.index.crosswind_ref || {})[aircraftInfo(e.icao24).type];
   if (!r || e.xw == null) return null;
-  const [family, toKt, ldKt, gust, kind, conf] = r;
+  const [family, toKt, ldKt, gust, kind, conf, srcType] = r;
+  if ($("tcdsOnly").checked && srcType !== "TCDS") return null;
   const ref = e.event === "takeoff" ? toKt : ldKt;
   const used = gust === "yes" && e.gxw != null ? Math.max(e.gxw, e.xw) : e.xw;
-  return {...e, type: aircraftInfo(e.icao24).type, family, ref, used, pct: Math.round((1000 * used) / ref) / 10, kind, gust, conf};
+  return {...e, type: aircraftInfo(e.icao24).type, family, ref, used, pct: Math.round((1000 * used) / ref) / 10, kind, gust, conf, srcType};
 }
 function aircraftInfo(icao) { return S.aircraft.get(icao) || {icao24: icao, reg: null, manufacturer: UNKNOWN, type: UNKNOWN, model: null, operator: null, country: UNKNOWN, label: `? · ? · ${icao}`}; }
 function groupBy(rows, keyFn) {
@@ -686,7 +690,7 @@ function renderRef(wind) {
     {key: "wdir", label: "Wind dir"}, {key: "wspd", label: "Wind kt", num: true}, {key: "wgst", label: "Gust kt", num: true},
     {key: "used", label: "Crosswind used (kt)", num: true, fmt: n1}, {key: "ref", label: "Reference (kt)", num: true},
     {key: "pct", label: "% of reference", num: true, fmt: n1}, {key: "kind", label: "Reference type"},
-    {key: "gust", label: "Gusts incl."}, {key: "conf", label: "Ref. confidence"},
+    {key: "gust", label: "Gusts incl."}, {key: "srcType", label: "Source"}, {key: "conf", label: "Ref. confidence"},
   ], rows);
 }
 
@@ -728,8 +732,11 @@ function renderVerif(verif) {
   const ratio = (a, b) => (b ? a / b : null);
   const rows = [...by.values()].map((a) => {
     const podY = ratio(a.hit_yes, a.n_yes), podN = ratio(a.correct_no, a.n_no);
-    return {product: a.product, days: a.days.size, n_yes: a.n_yes, podY, n_mod: a.n_mod, podM: ratio(a.hit_mod, a.n_mod),
-            n_no: a.n_no, podN, tss: podY != null && podN != null ? podY + podN - 1 : null, area: mean(a.area), vol: mean(a.vol)};
+    const podM = ratio(a.hit_mod, a.n_mod);
+    const pofd = ratio((a.hit_yes - a.hit_mod) + (a.n_no - a.correct_no), (a.n_yes - a.n_mod) + a.n_no);
+    return {product: a.product, days: a.days.size, n_yes: a.n_yes, podY, n_mod: a.n_mod, podM,
+            n_no: a.n_no, podN, tss: podY != null && podN != null ? podY + podN - 1 : null,
+            pofd, pss: podM != null && pofd != null ? podM - pofd : null, area: mean(a.area), vol: mean(a.vol)};
   });
   const f2 = (v) => (v == null ? "" : v.toFixed(2)), f1 = (v) => (v == null ? "" : v.toFixed(1));
   table("tblVerif", [
@@ -737,7 +744,8 @@ function renderVerif(verif) {
     {key: "n_yes", label: "Icing reports", num: true}, {key: "podY", label: "PODy", num: true, fmt: f2},
     {key: "n_mod", label: "MOD+ reports", num: true}, {key: "podM", label: "PODy MOD+", num: true, fmt: f2},
     {key: "n_no", label: "No-icing reports", num: true}, {key: "podN", label: "PODn", num: true, fmt: f2},
-    {key: "tss", label: "TSS", num: true, fmt: f2}, {key: "area", label: "Area covered %", num: true, fmt: f1},
+    {key: "tss", label: "TSS", num: true, fmt: f2}, {key: "pofd", label: "POFD (MOG)", num: true, fmt: f2},
+    {key: "pss", label: "PSS (MOG)", num: true, fmt: f2}, {key: "area", label: "Area covered %", num: true, fmt: f1},
     {key: "vol", label: "Airspace covered %", num: true, fmt: f1},
   ], rows);
 }
@@ -995,7 +1003,8 @@ async function exportPdf(sections) {
       tbl("tblIce", "", 40);
       tbl("tblVerif", "Forecast vs observed icing (pilot reports)", 10);
       para("All pilot reports in the period (aircraft filters don't apply). PODy = share of icing reports inside a valid advisory at " +
-           "their level; PODn = share of no-icing reports outside; TSS = PODy + PODn - 1; covered % = share of the contiguous-US " +
+           "their level; PODn = share of no-icing reports outside; TSS = PODy + PODn - 1; POFD/PSS (MOG) = NOAA GSD-50 scoring " +
+           "(lighter or no-icing report inside = false alarm); covered % = share of the contiguous-US " +
            "area/airspace inside the product. Method after Brown et al. (1997), Weather and Forecasting 12, 890-914.", 7.5);
     }
     if (want.has("dur")) {
@@ -1054,7 +1063,7 @@ async function boot() {
   $("subtitle").textContent = `${S.days.length} day(s) of data, ${first} → ${last} · updated ${S.index.generated_utc.slice(0, 16).replace("T", " ")} UTC`;
 
   buildFilters();
-  for (const id of ["from", "to", "conf", "threshold", "showModel", "dim"]) $(id).addEventListener("change", update);
+  for (const id of ["from", "to", "conf", "threshold", "showModel", "dim", "tcdsOnly"]) $(id).addEventListener("change", update);
   $("threshold").addEventListener("input", () => { $("thresholdv").textContent = $("threshold").value; });
   let t; $("callsign").addEventListener("input", () => { clearTimeout(t); t = setTimeout(update, 250); });
   document.querySelectorAll("#grain button").forEach((b) => b.addEventListener("click", () => {

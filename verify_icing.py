@@ -52,11 +52,14 @@ def main() -> None:
         days=("date", "nunique"),
     ).reset_index()
     table = scores(agg)
-    cols = ["product", "days", "n_yes", "PODy", "n_mod", "PODy_mod", "n_no", "PODn", "TSS", "area_pct", "volume_pct"]
+    cols = ["product", "days", "n_yes", "PODy", "n_mod", "PODy_mod", "n_no", "PODn", "TSS", "POFD_mog", "PSS_mog",
+            "area_pct", "volume_pct"]
     with pd.option_context("display.width", 200, "display.float_format", "{:.2f}".format):
         print("\n" + table[cols].to_string(index=False))
     print("\nPODy: icing reports inside the product | PODn: no-icing reports outside it | "
-          "TSS = PODy + PODn - 1 | area/volume %: share of the US domain covered (time-averaged).")
+          "TSS = PODy + PODn - 1 | area/volume %: share of the US domain covered (time-averaged).\n"
+          "POFD_mog / PSS_mog: NOAA GSD-50 scoring for moderate-or-greater (MOG) forecasts: false alarm = lighter or "
+          "no-icing report inside; PSS = PODy_mod - POFD_mog.")
 
 
 if __name__ == "__main__":
