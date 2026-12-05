@@ -681,12 +681,13 @@ with tab_hist:
                 REPORT.charts["hist_clim"] = ChartItem("Icing pilot reports per month (contiguous US)", clim_chart)
 
         st.subheader("By year")
-        tbl = yearly[["year", "forecasts", "hits", "misses", "false_alarms", "correct_no", "POD", "POFD", "PSS", "volume_pct"]]
+        tbl = yearly[["year", "forecasts", "hits", "misses", "false_alarms", "correct_no", "POD", "POFD", "PSS",
+                      "volume_pct"]].round({"POD": 3, "POFD": 3, "PSS": 3, "volume_pct": 1})
         gsd = {"year": "GSD-50 (Jan–Mar 2013)", "forecasts": None, "hits": None, "misses": None, "false_alarms": None,
                "correct_no": None, "POD": ref.get("POD"), "POFD": ref.get("POFD"), "PSS": None, "volume_pct": None}
         hist_table = pd.concat([tbl.astype({"year": str}), pd.DataFrame([gsd])], ignore_index=True).rename(columns={
             "year": "Year", "forecasts": "Forecasts", "hits": "Hits", "misses": "Misses", "false_alarms": "False alarms",
-            "correct_no": "Correct no", "volume_pct": "Airspace covered %"}).round(3)
+            "correct_no": "Correct no", "volume_pct": "Airspace covered %"})
         st.dataframe(hist_table, width="stretch", hide_index=True)
         REPORT.tables["hist"] = TableItem(f"G-AIRMET verification by year ({lead} h lead, {season.lower()})", hist_table, limit=20)
 

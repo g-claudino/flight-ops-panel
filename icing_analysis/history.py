@@ -410,24 +410,42 @@ def verify_month(month: dt.date) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
-def verify_all(start: dt.date, end: dt.date, refresh: bool = False) -> pd.DataFrame:
-    out = HISTORY_DIR / "gairmet_verification.parquet"
-    done = pd.read_parquet(out) if out.exists() and not refresh else pd.DataFrame()
-    this_month = dt.date.today().strftime("%Y-%m")
-    have = set(done["cycle"].dt.strftime("%Y-%m")) - {this_month} if len(done) else set()
-    todo = [m for m in _months(max(start, GAIRMET_ARCHIVE_START.replace(day=1)), end) if f"{m:%Y-%m}" not in have]
-    if len(done):
-        done = done[~done["cycle"].dt.strftime("%Y-%m").isin({f"{m:%Y-%m}" for m in todo})]
-    frames = [done] if len(done) else []
-    for m in todo:
-        res = verify_month(m)
-        if len(res):
-            frames.append(res)
-            log.info("Verified %s: %d forecast(s)", f"{m:%Y-%m}", len(res))
+def _verify_and_cache(month: dt.date) -> int:
+    res = verify_month(month)
+    path = HISTORY_DIR / "verified" / f"{month:%Y-%m}.parquet"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    res.to_parquet(path, index=False)
+    log.info("Verified %s: %d forecast(s)", f"{month:%Y-%m}", len(res))
+    return len(res)
+
+
+def verify_all(start: dt.date, end: dt.date, refresh: bool = False, workers: int = 1) -> pd.DataFrame:
+    """Score every month whose G-AIRMETs and PIREPs are downloaded (cached per
+    month under data/history/verified/, so runs can overlap a backfill), then
+    combine them into data/history/gairmet_verification.parquet."""
+    this_month = dt.date.today().replace(day=1)
+    todo = []
+    for m in _months(max(start, GAIRMET_ARCHIVE_START.replace(day=1)), end):
+        ready = all((HISTORY_DIR / sub / f"{pre}_{m:%Y-%m}.parquet").exists()
+                    for sub, pre in (("gairmets", "gairmet_ice"), ("gairmets", "gairmet_fzl"), ("pireps", "pireps")))
+        done = (HISTORY_DIR / "verified" / f"{m:%Y-%m}.parquet").exists()
+        if ready and (refresh or not done or m >= this_month):
+            todo.append(m)
+    if workers > 1 and len(todo) > 1:
+        from concurrent.futures import ProcessPoolExecutor
+        with ProcessPoolExecutor(max_workers=workers) as pool:
+            list(pool.map(_verify_and_cache, todo))
+    else:
+        for m in todo:
+            _verify_and_cache(m)
+    frames = [pd.read_parquet(f) for f in sorted((HISTORY_DIR / "verified").glob("*.parquet"))]
+    frames = [f for f in frames if len(f)]
     result = pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
     if len(result):
+        for col in ("cycle", "valid_time"):  # month files can differ in timestamp resolution
+            result[col] = pd.to_datetime(result[col], utc=True).astype("datetime64[ns, UTC]")
         result = result.sort_values(["cycle", "lead_h"]).reset_index(drop=True)
-        result.to_parquet(out, index=False)
+        result.to_parquet(HISTORY_DIR / "gairmet_verification.parquet", index=False)
     return result
 
 

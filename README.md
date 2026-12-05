@@ -271,6 +271,29 @@ Products: G-AIRMET, US SIGMET/AIRMET, both combined, international SIGMETs
 `data/icing/icing_verification_DATE.csv`, with one row per PIREP in
 `icing_verification_pireps_DATE.csv`.
 
+### Long-term record: G-AIRMETs vs pilot reports since 2021
+
+```bash
+python icing_history.py backfill --start 2016-01   # ~1.5-2 h, resumable, ~260 MB in data/history/
+python icing_history.py verify                     # scores every forecast (parallel, cached per month)
+python icing_history.py report                     # tables + CSVs
+```
+
+This reproduces the G-AIRMET verification in NOAA Technical Memorandum OAR
+GSD-50 (Wandishin & Etherton, 2013, Jan–Mar 2013) over several years:
+- **Forecasts:** regular issuances only (03/09/15/21 UTC cycles), leads 0–12 h;
+  amendments and outlooks are excluded.
+- **Matching:** PIREPs over the contiguous US within ±30 min of each valid time.
+- **Contingency:** a hit is a moderate-or-greater report inside the polygon and
+  its altitude band; a false alarm is a lighter or no-icing report inside.
+  "Light-moderate" counts as moderate-or-greater, following GSD-50 Table 2.2.
+- **Freezing-level bases:** ~60% of G-AIRMETs have one, resolved from the
+  freezing-level contours in the same product.
+
+Data comes from the Iowa Environmental Mesonet archives. PIREPs go back
+before 2016; the G-AIRMET XML archive starts on 3 March 2021, so scores
+start there. The panels' **Icing history** tab shows the results.
+
 ---
 
 ## 2d. Daily build and interactive panel

@@ -86,6 +86,7 @@ def main() -> None:
     b.add_argument("--refresh", action="store_true")
     v = sub.add_parser("verify", help="score every regular G-AIRMET forecast against PIREPs")
     v.add_argument("--refresh", action="store_true", help="recompute all months")
+    v.add_argument("--workers", type=int, default=4, help="months scored in parallel (default 4)")
     sub.add_parser("report", help="summary tables and CSVs")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -94,7 +95,7 @@ def main() -> None:
     if args.cmd == "backfill":
         h.backfill(_month(args.start), _month(args.end) if args.end else today, refresh=args.refresh)
     elif args.cmd == "verify":
-        res = h.verify_all(h.GAIRMET_ARCHIVE_START, today, refresh=args.refresh)
+        res = h.verify_all(h.GAIRMET_ARCHIVE_START, today, refresh=args.refresh, workers=args.workers)
         print(f"{len(res)} forecast(s) verified")
     else:
         report()
