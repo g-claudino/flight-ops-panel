@@ -15,6 +15,7 @@ import pandas as pd
 import streamlit as st
 
 from panel.data import CONFIDENCE_ORDER, UNKNOWN, Filters, data_signature, load_all
+from panel.glossary import as_rows as glossary_rows
 from panel.report import SECTIONS, ChartItem, ReportContent, TableItem, build_pdf
 from icing_analysis.history import GSD50_REFERENCE, HISTORY_DIR, load_history, summarize
 from icing_analysis.verification import COUNT_COLUMNS, scores as verification_scores
@@ -259,8 +260,8 @@ REPORT = ReportContent(
     ],
 )
 
-tab_time, tab_wind, tab_ice, tab_flights, tab_break, tab_hist = st.tabs(
-    ["Over time", "Crosswind", "Icing", "Flight duration", "Breakdown", "Icing history"]
+tab_time, tab_wind, tab_ice, tab_flights, tab_break, tab_hist, tab_gloss = st.tabs(
+    ["Over time", "Crosswind", "Icing", "Flight duration", "Breakdown", "Icing history", "Glossary"]
 )
 
 # ---------------------------------------------------------------- over time
@@ -690,6 +691,15 @@ with tab_hist:
             "correct_no": "Correct no", "volume_pct": "Airspace covered %"})
         st.dataframe(hist_table, width="stretch", hide_index=True)
         REPORT.tables["hist"] = TableItem(f"G-AIRMET verification by year ({lead} h lead, {season.lower()})", hist_table, limit=20)
+
+# ---------------------------------------------------------------- glossary
+with tab_gloss:
+    st.caption("Acronyms and terms used in this panel and the PDF report.")
+    gloss = pd.DataFrame(glossary_rows())
+    for group, rows in gloss.groupby("group", sort=False):
+        st.subheader(group)
+        st.table(rows[["term", "expansion", "meaning"]].rename(
+            columns={"term": "Term", "expansion": "Stands for", "meaning": "Meaning"}).set_index("Term"))
 
 # ---------------------------------------------------------------- PDF export
 with pdf_slot:

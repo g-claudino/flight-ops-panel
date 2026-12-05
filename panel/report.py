@@ -26,6 +26,7 @@ SECTIONS = {
     "dur": ("Flight duration", "histogram and routes"),
     "break": ("Breakdown", "table by the dimension chosen in the Breakdown tab"),
     "history": ("Icing history", "G-AIRMET skill by year vs NOAA GSD-50, pilot-report record"),
+    "glossary": ("Glossary", "acronyms and terms: POD, POFD, PSS, SIGMET, TCDS..."),
 }
 DARK_TO_LIGHT = {"#3987e5": "#2a78d6", "#d95926": "#eb6834", "#9085e9": "#6250d6", "#199e70": "#1baf7a"}
 PRINT_CONFIG = {
@@ -58,6 +59,7 @@ class TableItem:
     title: str
     df: pd.DataFrame
     limit: int = 25
+    widths: Optional[list[float]] = None  # relative column widths; default: sized by the data
 
 
 @dataclass
@@ -77,7 +79,8 @@ class ReportContent:
 def pdf_text(value) -> str:
     """The core PDF fonts only cover Latin-1."""
     s = str(value if value is not None else "")
-    for a, b in (("→", "->"), ("≥", ">="), ("–", "-"), ("—", "-"), ("·", "|"), ("⚠", "")):
+    for a, b in (("→", "->"), ("≥", ">="), ("≤", "<="), ("≈", "~"), ("–", "-"), ("—", "-"), ("−", "-"), ("×", "x"),
+                 ("·", "|"), ("⚠", ""), ("“", '"'), ("”", '"'), ("’", "'")):
         s = s.replace(a, b)
     return s.encode("latin-1", "replace").decode("latin-1")
 
@@ -203,7 +206,7 @@ def build_pdf(content: ReportContent, sections: list[str], source: str = "") -> 
         numeric = [pd.api.types.is_numeric_dtype(df[c]) and not pd.api.types.is_bool_dtype(df[c]) for c in df.columns]
         # Size columns by their data; long headers wrap instead of stealing width.
         lengths = [max([min(len(str(c)), 9)] + [len(_fmt(v)) for v in df[c]]) for c in df.columns]
-        widths = [min(max(n, 6), 26) + 3 for n in lengths]
+        widths = item.widths or [min(max(n, 6), 26) + 3 for n in lengths]
         need(20)
         pdf.set_font("helvetica", size=7.5)
         pdf.set_text_color(*TEXT)
@@ -306,6 +309,13 @@ def build_pdf(content: ReportContent, sections: list[str], source: str = "") -> 
     if "break" in want:
         section(content.breakdown_title)
         table("break", title="")
+    if "glossary" in want:
+        from .glossary import as_rows
+        gl = pd.DataFrame(as_rows()).rename(columns={"group": "Group", "term": "Term", "expansion": "Stands for",
+                                                     "meaning": "Meaning"})
+        content.tables["glossary"] = TableItem("Glossary", gl, limit=len(gl), widths=[16, 20, 30, 90])
+        section("Glossary", follow=30)
+        table("glossary", title="")
     pdf.ln(2)
     para(SOURCES, 7.5)
     return bytes(pdf.output())

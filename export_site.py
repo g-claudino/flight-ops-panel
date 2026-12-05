@@ -27,6 +27,7 @@ import pandas as pd
 
 from icing_analysis.history import load_history
 from panel.data import CROSSWIND_REFERENCE, UNKNOWN, load_all
+from panel.glossary import as_rows as glossary_rows
 
 SITE_DATA = Path(__file__).resolve().parent / "docs" / "data"
 
@@ -225,6 +226,7 @@ def main() -> None:
         },
     }
     (SITE_DATA / "index.json").write_text(json.dumps(index, separators=(",", ":")))
+    (SITE_DATA / "glossary.json").write_text(json.dumps(glossary_rows(), ensure_ascii=False, separators=(",", ":")))
 
     # Long-term G-AIRMET verification (icing_history.py), aggregated per month and lead.
     hv, hc = load_history()

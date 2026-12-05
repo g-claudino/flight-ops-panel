@@ -106,6 +106,12 @@ th, td { padding: 6px 10px; text-align: left; border-bottom: 1px solid var(--bor
 th { position: sticky; top: 0; background: var(--surface-2); cursor: pointer; user-select: none; font-weight: 600; }
 th.num, td.num { text-align: right; }
 td.wrap { white-space: normal; min-width: 260px; color: var(--text-secondary); }
+dl.gloss { margin: 0; display: grid; gap: 10px; }
+dl.gloss > div { padding: 8px 0; border-top: 1px solid var(--border); }
+dl.gloss > div:first-child { border-top: none; padding-top: 0; }
+dl.gloss dt { color: var(--text-primary); }
+dl.gloss dt span { color: var(--text-secondary); }
+dl.gloss dd { margin: 4px 0 0; color: var(--text-secondary); line-height: 1.45; max-width: 80ch; }
 th[aria-sort="ascending"]::after { content: " ▲"; font-size: 10px; }
 th[aria-sort="descending"]::after { content: " ▼"; font-size: 10px; }
 .warn { background: var(--warn-bg); color: var(--warn-ink); border-radius: 8px; padding: 10px 12px; font-size: 13px; }
@@ -177,6 +183,7 @@ h3.sect { font-size: 17px; margin: 22px 0 10px; }
       <button role="tab" data-tab="dur" aria-selected="false">Flight duration</button>
       <button role="tab" data-tab="break" aria-selected="false">Breakdown</button>
       <button role="tab" data-tab="hist" aria-selected="false">Icing history</button>
+      <button role="tab" data-tab="gloss" aria-selected="false">Glossary</button>
     </div>
 
     <section class="panel" data-panel="time">
@@ -237,6 +244,11 @@ h3.sect { font-size: 17px; margin: 22px 0 10px; }
         </select>
       </div>
       <div class="card"><div id="tblBreak"></div></div>
+    </section>
+
+    <section class="panel" data-panel="gloss" hidden>
+      <p class="note">Acronyms and terms used on this page and in the PDF report.</p>
+      <div id="glossary"></div>
     </section>
 
     <section class="panel" data-panel="hist" hidden>
@@ -566,7 +578,7 @@ async function update() {
               charts: {}, tables: {}, iceKpis: [], durNote: "", showModel: false,
               dimLabel: $("dim").selectedOptions[0].textContent};
 
-  renderTime(ctx); renderWind(ctx); renderIce(ctx); renderVerif(all.verif); renderDur(ctx); renderBreak(ctx);
+  renderTime(ctx); renderWind(ctx); renderIce(ctx); renderVerif(all.verif); renderDur(ctx); renderBreak(ctx); renderGlossary();
   await renderHistory();
 }
 
@@ -786,7 +798,7 @@ async function renderHistory() {
   const season = document.querySelector("#histSeason [aria-pressed=true]")?.dataset.v || "all";
   $("histIntro").textContent = `G-AIRMET icing forecasts scored against pilot reports, ${historyData.range[0]} → ${historyData.range[1]}, ` +
     "using the method of NOAA Technical Memorandum OAR GSD-50 (regular issuances, reports within ±30 min, " +
-    "moderate-or-greater = light-moderate or worse). Independent of the filters on the left.";
+    "moderate-or-greater = light-moderate or worse). Independent of the filters on the left. POD, POFD and PSS are explained in the Glossary tab.";
   const inSeason = (m) => season === "all" || ["01", "02", "03"].includes(m.slice(5, 7));
   const agg = (rows, keyFn) => [...groupBy(rows, keyFn)].map(([k, rs]) => {
     const s = (c) => rs.reduce((a, r) => a + r[c], 0);
@@ -899,6 +911,18 @@ function renderBreak({f, events, wind, encounters, pairs}) {
   table("tblBreak", cols, data);
 }
 
+// ------------------------------------------------------------ glossary (panel/glossary.py -> data/glossary.json)
+function renderGlossary() {
+  const rows = S.glossary || [];
+  if (S.report) S.report.tables.tblGlossary = {cols: [{key: "group", label: "Group"}, {key: "term", label: "Term"},
+    {key: "expansion", label: "Stands for"}, {key: "meaning", label: "Meaning"}], rows};
+  if (!rows.length) { $("glossary").innerHTML = `<div class="empty">Glossary not published yet.</div>`; return; }
+  $("glossary").innerHTML = [...groupBy(rows, (r) => r.group)].map(([group, rs]) =>
+    `<div class="card"><h3>${esc(group)}</h3><dl class="gloss">` +
+    rs.map((r) => `<div><dt><b>${esc(r.term)}</b>${r.expansion ? ` <span>${esc(r.expansion)}</span>` : ""}</dt><dd>${esc(r.meaning)}</dd></div>`).join("") +
+    `</dl></div>`).join("");
+}
+
 // ------------------------------------------------------------ PDF report
 // Built from S.report (what the panel currently shows), with jsPDF loaded on
 // first use. Always printed in the light palette.
@@ -916,6 +940,7 @@ const PDF_SECTIONS = [
   {id: "dur", label: "Flight duration", hint: "histogram and routes"},
   {id: "break", label: "Breakdown", hint: "table by the dimension chosen in the Breakdown tab"},
   {id: "history", label: "Icing history", hint: "G-AIRMET skill by year vs NOAA GSD-50, pilot-report record"},
+  {id: "glossary", label: "Glossary", hint: "acronyms and terms: POD, POFD, PSS, SIGMET, TCDS…"},
 ];
 const PDF_PREF_KEY = "flightops.pdfSections";
 
@@ -949,7 +974,8 @@ function loadScript(src) {
 }
 
 // The standard PDF fonts only cover Latin-1.
-const pdfText = (v) => String(v ?? "").replace(/⚠\s*/g, "").replace(/→/g, "->").replace(/≥/g, ">=").replace(/[–—]/g, "-")
+const pdfText = (v) => String(v ?? "").replace(/⚠\s*/g, "").replace(/→/g, "->").replace(/≥/g, ">=").replace(/≤/g, "<=").replace(/≈/g, "~").replace(/[–—−]/g, "-")
+  .replace(/[“”]/g, '"').replace(/’/g, "'")
   .replace(/·/g, "|").replace(/×/g, "x").replace(/[^\x00-\xFF]/g, "?");
 
 function printConfig() {
@@ -1039,7 +1065,7 @@ async function exportPdf(sections) {
       });
       y += rowH + 4;
     };
-    const tbl = (id, title, limit, {skip = []} = {}) => {
+    const tbl = (id, title, limit, {skip = [], widths = null} = {}) => {
       const t = R.tables[id];
       if (title) heading(title);
       if (!t || !t.rows.length) { para("Nothing for these filters."); return; }
@@ -1051,7 +1077,8 @@ async function exportPdf(sections) {
         styles: {font: "helvetica", fontSize: 7.5, cellPadding: 1.2, textColor: TEXT, lineColor: [221, 220, 214], lineWidth: 0.1},
         headStyles: {fillColor: [42, 120, 214], textColor: 255, fontStyle: "bold"},
         alternateRowStyles: {fillColor: [247, 247, 245]},
-        columnStyles: Object.fromEntries(cols.map((c, i) => [i, {halign: c.num ? "right" : "left"}])),
+        columnStyles: Object.fromEntries(cols.map((c, i) => [i, {halign: c.num ? "right" : "left",
+          ...(widths && i < widths.length ? {cellWidth: widths[i]} : {})}])),
       });
       y = doc.lastAutoTable.finalY + 3;
       if (t.rows.length > limit) para(`Top ${limit} of ${t.rows.length} rows.`, 7.5);
@@ -1093,8 +1120,10 @@ async function exportPdf(sections) {
       }
       placeRow(await prepRow(["chartRef"], CW));
       tbl("tblRef", "Highest crosswind relative to the type's maximum demonstrated", 25);
-      para("Reference values: maximum demonstrated crosswind (or Boeing guideline where none is published), dry runway, from " +
-           "secondary sources; check against the AFM/FCOM. With gust-inclusive references the gust crosswind is compared. Not an operating limit.", 7.5);
+      para("Reference values: maximum demonstrated crosswind, dry runway. Source TCDS = read from a type certificate data sheet; " +
+           "investigation report = AFM/FCOM value quoted in an official accident report; secondary = value as quoted elsewhere; " +
+           "assumed = copied from a sibling variant. Steady crosswind is compared with the steady reference and gust crosswind " +
+           "with the gust reference; the worse ratio counts. Not an operating limit.", 7.5);
     }
     if (want.has("ice")) {
       section(R.showModel ? "Icing (including model-only potential)" : "Icing encounters");
@@ -1126,6 +1155,10 @@ async function exportPdf(sections) {
     if (want.has("break")) {
       section(`Breakdown by ${R.dimLabel.replace(" (takeoffs/landings only)", "")}`);
       tbl("tblBreak", "", 30);
+    }
+    if (want.has("glossary")) {
+      section("Glossary");
+      tbl("tblGlossary", "", 500, {widths: [24, 32, 52]});
     }
     y += 2;
 
@@ -1159,6 +1192,7 @@ async function boot() {
     return;
   }
   S.days = S.index.days;
+  try { S.glossary = await getJSON("data/glossary.json"); } catch (e) { S.glossary = []; }
   S.airports = S.index.airports;
   S.types = (S.index.types || []).map(([man, type]) => ({man, type}));
   const first = S.days[0], last = S.days[S.days.length - 1];

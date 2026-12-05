@@ -332,6 +332,11 @@ airport.
 - **Icing encounters** count flights through icing SIGMET/AIRMET areas or
   near icing pilot reports; model-only potential is shown separately.
 
+**Glossary:** a Glossary tab (panel and site, and an optional PDF section)
+explains the acronyms and scores: POD, POFD, PSS, TSS, MOG, SIGMET, G-AIRMET,
+PIREP, METAR, TCDS, AFM/FCOM and so on. The list lives in
+`panel/glossary.py` and is exported to `docs/data/glossary.json`.
+
 **PDF report:** the **Export PDF report** button (top of the sidebar here, top
 right on the public site) lets you tick the sections to include: Summary,
 Over time, Crosswind, Icing, Flight duration and Breakdown. The report
