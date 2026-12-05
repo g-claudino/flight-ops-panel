@@ -213,7 +213,7 @@ It uses the raw snapshots in `data/raw/DATE` and these evidence sources:
 | `area` | International icing SIGMETs | worldwide | severe icing forecast/observed in a polygon, altitude band and time window |
 | `area` | US SIGMET/AIRMET, G-AIRMET | USA | moderate or severe icing areas (G-AIRMET snapshots, each valid ±1.5 h) |
 | `report` | PIREPs / AIREPs with icing | mostly N. America | a pilot reported icing at that point, level and time |
-| `model` | Open-Meteo temperature/RH | worldwide | supercooled (−20…0 °C) and near-saturated (RH ≥ 85 %) air at flight level, i.e. *potential* icing |
+| `model` | NOAA GFS 0.25° grids (Open-Meteo if no grid for the day) | worldwide, every flight | supercooled (−20…0 °C) and near-saturated (RH ≥ 85 %) air at flight level, i.e. *potential* icing; labelled "supercooled liquid" where the model also has cloud water |
 
 Matching rules:
 - **area:** the position is inside the polygon, between its base and top,
@@ -241,8 +241,10 @@ Caveats:
   SIGMETs and the model apply.
 - The model rule over-flags a lot: treat it as "conditions allowed icing",
   never as an encounter.
-- Open-Meteo is free for non-commercial use. Each 0.5° grid cell is one
-  location request, capped by `--model-max-locations` (default 1000).
+- With a GFS grid for the day (`python icing_brazil.py update DAY`, run
+  first by the nightly job), every position of every flight is checked, with
+  no cap. Without one, Open-Meteo is used: free for non-commercial use, one
+  request per 0.5° cell, capped by `--model-max-locations` (default 1000).
 - Altitudes are barometric and SIGMET levels are flight levels, which is
   consistent above the transition altitude and approximate below it.
 
@@ -272,7 +274,11 @@ method (Brown et al., 1997, *Weather and Forecasting* 12, 890–914):
   estimated from PIREPs.
 
 Products: G-AIRMET, US SIGMET/AIRMET, both combined, international SIGMETs
-(scored with non-US reports), and the Open-Meteo T/RH rule as a baseline.
+(scored with non-US reports), and the model as a baseline: the GFS T/RH rule
+and GFS supercooled liquid (US reports; Open-Meteo's T/RH rule when there is
+no GFS grid). On 4 Dec 2026 the GFS T/RH rule scored PODy 0.52 / TSS 0.34
+against 0.47 / 0.25 for G-AIRMETs, while the supercooled-liquid flag caught
+only 11 % of icing reports: model cloud water is too sparse to stand alone.
 `build_day.py` runs this automatically. Results go to
 `data/icing/icing_verification_DATE.csv`, with one row per PIREP in
 `icing_verification_pireps_DATE.csv`.
@@ -299,6 +305,55 @@ GSD-50 (Wandishin & Etherton, 2013, Jan–Mar 2013) over several years:
 Data comes from the Iowa Environmental Mesonet archives. PIREPs go back
 before 2016; the G-AIRMET XML archive starts on 3 March 2021, so scores
 start there. The panels' **Icing history** tab shows the results.
+
+### Brazil: DECEA icing SIGMETs vs the global GFS model
+
+```bash
+python icing_brazil.py update --last-days 30    # backfill (NOAA keeps 30 days of SIGMETs)
+python icing_brazil.py update 2026-12-04        # one day (the nightly job runs yesterday)
+python icing_brazil.py summary                  # per-FIR table over everything collected
+python icing_brazil.py case 2024-08-09T16:21 -22.96 -46.97 --fl 170 --label "Vinhedo 2024-08-09"
+```
+
+US-style icing products (G-AIRMETs, dense PIREPs) don't exist for Brazil, so
+this compares the two sources that do:
+
+- **Brazilian icing SIGMETs** (severe icing) for the five FIRs (SBAZ, SBBS,
+  SBCW, SBRE, SBAO), issued by DECEA. With `REDEMET_API_KEY` in `.env` they
+  come from the REDEMET API, with full history and GAMETs (low-level area
+  forecasts with moderate icing, kept as text). Request a free key at
+  <https://api-redemet.decea.mil.br/cadastro-api/>. Without a key, NOAA's
+  international SIGMET feed is used: it relays the same messages but keeps
+  only 30 days.
+- **GFS** (`icing_analysis/gfs.py`): NOAA's global model at 0.25°, read
+  from the public AWS archive (2021 onwards), every 3 h (analysis or 3-h
+  forecast of the latest cycle). Only temperature, humidity and cloud water at
+  17 levels (1000–300 hPa) are downloaded, via HTTP byte ranges (about 200 MB
+  and 90 s per day). They are reduced to an icing code per grid point and
+  level: T/RH potential, supercooled liquid (≥ 0.01 g/kg) or ≥ 0.1 g/kg. The
+  result is kept as `data/gfs_icing/gfs_icing_DAY.npz` (about 3 MB/day, about
+  1 GB/yr). Pressure levels become flight levels through the standard
+  atmosphere, as flight levels and ADS-B barometric altitude are.
+
+Every 3 h, per SIGMET: the share of its volume (polygon × its levels) where
+the model has icing potential or supercooled liquid. Per FIR: the area with
+model supercooled liquid, the area under SIGMETs, and their overlap. Output is
+in `data/brazil/compare_{sigmets,firs,reports}_DAY.csv`, shown in the panels'
+**Brazil icing** tab.
+
+Read it as agreement, not skill: neither source is the truth. Pilot reports
+with an icing group are rare over Brazil (few reach NOAA), and they are listed
+with the model's value. In the tropics most icing is in convective cloud,
+which is warned for by thunderstorm (TS) SIGMETs, not icing SIGMETs. FIR
+outlines come from the VATSIM community's
+[VAT-Spy data](https://github.com/vatsimnetwork/vatspy-data-project) (CC BY-SA
+4.0), stored as `data/reference/fir_boundaries.geojson`. They are close to,
+but not, the official AIP.
+
+`case` prints the full GFS profile (T, RH, cloud water) at a point and time,
+plus the SIGMETs and GAMETs valid there. For older dates that needs the
+REDEMET key; GFS goes back to 2021. With `--label` it is saved and shown on
+the panels.
 
 ---
 
@@ -383,7 +438,8 @@ registrations of the notable events). Raw data in `data/` is never committed.
   (global, authenticated: 3,456 of the 4,000 daily credits) and restarts it
   if it stops.
 - `flight-nightly.timer`: at 00:45 UTC it runs `ops/nightly.sh`. That
-  rebuilds yesterday from the raw snapshots (events and flights), runs
+  downloads yesterday's GFS icing grids and compares them with the Brazilian
+  SIGMETs (`icing_brazil.py`), rebuilds yesterday from the raw snapshots (events and flights), runs
   crosswind, icing and verification, packs the finished raw days
   (`pack_raw.py`), refreshes this month of the icing history, exports the
   last 90 days to `docs/data/` and pushes `docs/`.

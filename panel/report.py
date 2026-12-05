@@ -26,6 +26,7 @@ SECTIONS = {
     "dur": ("Flight duration", "histogram and routes"),
     "break": ("Breakdown", "table by the dimension chosen in the Breakdown tab"),
     "history": ("Icing history", "G-AIRMET skill by year vs NOAA GSD-50, pilot-report record"),
+    "brazil": ("Brazil icing", "Brazilian icing SIGMETs vs the GFS model, by FIR"),
     "glossary": ("Glossary", "acronyms and terms: POD, POFD, PSS, SIGMET, TCDS..."),
 }
 DARK_TO_LIGHT = {"#3987e5": "#2a78d6", "#d95926": "#eb6834", "#9085e9": "#6250d6", "#199e70": "#1baf7a"}
@@ -37,7 +38,8 @@ PRINT_CONFIG = {
 }
 SOURCES = (
     "Data: OpenSky Network ADS-B state vectors and aircraft database; NOAA Aviation Weather Center METARs, SIGMETs, "
-    "G-AIRMETs and PIREPs; Open-Meteo model data; OurAirports. Takeoffs, landings and runways are estimated from "
+    "G-AIRMETs and PIREPs; NOAA GFS and Open-Meteo model data; DECEA SIGMETs; VAT-Spy FIR boundaries (CC BY-SA 4.0); "
+    "OurAirports. Takeoffs, landings and runways are estimated from "
     "sampled positions; icing means the flight crossed airspace with forecast or reported icing, not that ice "
     "accreted. Not for operational use."
 )
@@ -74,6 +76,7 @@ class ReportContent:
     ice_title: str = "Icing encounters"
     dur_note: str = ""
     breakdown_title: str = "Breakdown"
+    br_note: str = ""
 
 
 def pdf_text(value) -> str:
@@ -306,6 +309,17 @@ def build_pdf(content: ReportContent, sections: list[str], source: str = "") -> 
         para("Method after NOAA Technical Memorandum OAR GSD-50 (Wandishin & Etherton 2013): regular G-AIRMET issuances, "
              "PIREPs within +/-30 min of the valid time, moderate-or-greater = light-moderate or worse; hit = MOG report "
              "inside, false alarm = lighter or no-icing report inside. G-AIRMET archive (IEM) starts March 2021.", 7.5)
+    if "brazil" in want and "br_daily" in content.charts:
+        first = prep_row(["br_daily"], CW)
+        section("Brazil icing: SIGMETs vs the GFS model", follow=first[2])
+        if content.br_note:
+            para(content.br_note)
+        chart_row(first)
+        table("br_fir")
+        table("br_sig")
+        para("Model icing potential: -20 to 0 C and RH >= 85 % (GFS 0.25 deg, 1000-300 hPa, every 3 h); supercooled "
+             "liquid: the same with model cloud liquid water. SIGMET shares are measured at the SIGMET's own levels. The "
+             "model is not the truth: agreement means forecaster and model see the same thing.", 7.5)
     if "break" in want:
         section(content.breakdown_title)
         table("break", title="")

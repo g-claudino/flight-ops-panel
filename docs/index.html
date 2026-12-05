@@ -106,6 +106,8 @@ th, td { padding: 6px 10px; text-align: left; border-bottom: 1px solid var(--bor
 th { position: sticky; top: 0; background: var(--surface-2); cursor: pointer; user-select: none; font-weight: 600; }
 th.num, td.num { text-align: right; }
 td.wrap { white-space: normal; min-width: 260px; color: var(--text-secondary); }
+#brCases h4 { margin: 14px 0 4px; font-size: 14px; font-weight: 600; }
+#brCases code { white-space: normal; font-size: 12px; }
 dl.gloss { margin: 0; display: grid; gap: 10px; }
 dl.gloss > div { padding: 8px 0; border-top: 1px solid var(--border); }
 dl.gloss > div:first-child { border-top: none; padding-top: 0; }
@@ -183,6 +185,7 @@ h3.sect { font-size: 17px; margin: 22px 0 10px; }
       <button role="tab" data-tab="dur" aria-selected="false">Flight duration</button>
       <button role="tab" data-tab="break" aria-selected="false">Breakdown</button>
       <button role="tab" data-tab="hist" aria-selected="false">Icing history</button>
+      <button role="tab" data-tab="br" aria-selected="false">Brazil icing</button>
       <button role="tab" data-tab="gloss" aria-selected="false">Glossary</button>
     </div>
 
@@ -251,6 +254,28 @@ h3.sect { font-size: 17px; margin: 22px 0 10px; }
       <div id="glossary"></div>
     </section>
 
+    <section class="panel" data-panel="br" hidden>
+      <p class="note" id="brIntro">Loading…</p>
+      <div class="field"><span class="label">FIR</span>
+        <div class="seg" id="brFir"><button data-v="Brazil" aria-pressed="true">All Brazil</button><button data-v="SBAZ" aria-pressed="false">SBAZ Amazônica</button><button data-v="SBBS" aria-pressed="false">SBBS Brasília</button><button data-v="SBCW" aria-pressed="false">SBCW Curitiba</button><button data-v="SBRE" aria-pressed="false">SBRE Recife</button><button data-v="SBAO" aria-pressed="false">SBAO Atlântico</button></div></div>
+      <div class="kpis" id="brKpis"></div>
+      <div class="card"><h3 id="brChartTitle">Share of the FIR with icing, per day</h3><div class="chart" id="chartBr"></div>
+        <p class="note">Daily average over the 3-hourly GFS snapshots. <b>Model icing potential</b>: −20 to 0 °C and RH ≥ 85 % at any level
+        from 1000 to 300 hPa (≈ FL300). <b>Model supercooled liquid</b>: the same, where the model also has cloud liquid water.
+        <b>Under an icing SIGMET</b>: inside a valid severe-icing SIGMET polygon.</p></div>
+      <div class="card"><h3>By FIR</h3><div id="tblBrFir"></div>
+        <p class="note">Areas are time averages. <b>SIGMET area with model potential / supercooled liquid</b>: share of the SIGMET area where the model
+        has it inside the SIGMET's own levels. <b>Model ≥ 0.1 g/kg under a SIGMET</b>: share of the area where the model has ≥ 0.1 g/kg of
+        supercooled liquid that a SIGMET covers (at the SIGMET's levels). The model is not the truth: agreement means the forecaster and the
+        model see the same thing.</p></div>
+      <div class="card"><h3>Icing SIGMETs</h3><div id="tblBrSig"></div>
+        <p class="note">One row per SIGMET; model shares are averaged over the GFS snapshots (every 3 h) during its validity.
+        <b>Volume with model …</b>: share of the polygon × its flight levels; <b>Area with supercooled liquid at any of its levels</b>: share of the polygon.</p></div>
+      <div class="card"><h3>Case studies</h3><div id="brCases"></div></div>
+      <div class="card"><h3>Pilot reports with an icing group over Brazil</h3><div id="tblBrRep"></div>
+        <p class="note">From NOAA; few reach it from Brazilian airspace. Model column: GFS at the report's position, level and nearest 3-hourly time.</p></div>
+    </section>
+
     <section class="panel" data-panel="hist" hidden>
       <p class="note" id="histIntro">Loading…</p>
       <div class="row-controls">
@@ -284,7 +309,10 @@ h3.sect { font-size: 17px; margin: 22px 0 10px; }
 <footer>
   Data: <a href="https://opensky-network.org">OpenSky Network</a> ADS-B state vectors and aircraft database,
   <a href="https://aviationweather.gov/data/api/">NOAA Aviation Weather Center</a> METARs, SIGMETs and PIREPs,
-  <a href="https://open-meteo.com">Open-Meteo</a> model data, <a href="https://ourairports.com/data/">OurAirports</a>.
+  <a href="https://registry.opendata.aws/noaa-gfs-bdp-pds/">NOAA GFS</a> and <a href="https://open-meteo.com">Open-Meteo</a> model data,
+  Brazilian SIGMETs from <a href="https://www.redemet.aer.mil.br/">DECEA</a> (via NOAA or REDEMET),
+  FIR boundaries from <a href="https://github.com/vatsimnetwork/vatspy-data-project">VAT-Spy</a> (CC BY-SA 4.0),
+  <a href="https://ourairports.com/data/">OurAirports</a>.
   Estimates from sampled positions; not for operational use.
   This public page shows daily summaries by airport, aircraft type, manufacturer, registration country and operator;
   individual aircraft are listed only for strong crosswinds and icing encounters.
@@ -580,6 +608,7 @@ async function update() {
 
   renderTime(ctx); renderWind(ctx); renderIce(ctx); renderVerif(all.verif); renderDur(ctx); renderBreak(ctx); renderGlossary();
   await renderHistory();
+  await renderBrazil();
 }
 
 function renderTime({events, wind, encounters}) {
@@ -911,6 +940,101 @@ function renderBreak({f, events, wind, encounters, pairs}) {
   table("tblBreak", cols, data);
 }
 
+// ------------------------------------------------------------ Brazil: SIGMETs vs GFS (icing_brazil.py -> data/brazil.json)
+let brazilData = null;
+const BR_AREAS = ["fir_area_km2", "model_potential_km2", "model_slw_km2", "model_slw_high_km2", "sigmet_km2",
+                  "sigmet_with_model_potential_km2", "sigmet_with_model_slw_km2", "model_slw_high_in_sigmet_km2"];
+async function renderBrazil() {
+  if (brazilData === null) {
+    try {
+      const b = await getJSON("data/brazil.json");
+      brazilData = {...b, daily: toObjects(b.daily), sigmets: toObjects(b.sigmets), reports: toObjects(b.reports)};
+    } catch (e) { brazilData = false; }
+  }
+  if (!brazilData) { $("brIntro").textContent = "No Brazil comparison published yet (icing_brazil.py, then export_site.py)."; return; }
+  const B = brazilData, days = B.days;
+  const srcs = [...new Set(Object.values(B.sigmet_sources).filter(Boolean))].map((x) => x === "AWC"
+    ? "NOAA's international SIGMET feed (relays DECEA's messages)" : "REDEMET (DECEA)");
+  $("brIntro").textContent = `Brazilian icing SIGMETs compared with the global GFS model, ${days[0]} → ${days[days.length - 1]} ` +
+    `(${days.length} day(s)). SIGMETs from ${srcs.join(" and ") || "—"}; model: NOAA GFS 0.25°, every 3 h. ` +
+    "Independent of the filters on the left. In the tropics most icing sits in convective cloud, which is warned for by " +
+    "thunderstorm (TS) SIGMETs, not icing SIGMETs, so the model's icing area there is not expected to be covered.";
+  const fir = document.querySelector("#brFir [aria-pressed=true]")?.dataset.v || "Brazil";
+  const rows = B.daily.filter((r) => r.fir === fir);
+  const tot = (rs) => Object.fromEntries(["n", "n_sig", ...BR_AREAS].map((c) => [c, rs.reduce((a, r) => a + (r[c] || 0), 0)]));
+  const pct = (a, b) => (b ? (100 * a) / b : null);
+  const T = tot(rows);
+  const f1 = (v) => (v == null ? "—" : `${v.toFixed(1)}%`);
+  const kpis = [
+    ["Snapshots with an icing SIGMET", `${T.n_sig} of ${T.n}`, "3-hourly GFS times"],
+    ["Area under icing SIGMETs", f1(pct(T.sigmet_km2, T.fir_area_km2)), "of the FIR, time-averaged"],
+    ["Model supercooled liquid", f1(pct(T.model_slw_km2, T.fir_area_km2)), "of the FIR, any level"],
+    ["SIGMET area with model potential", f1(pct(T.sigmet_with_model_potential_km2, T.sigmet_km2)), "at the SIGMET's levels"],
+    ["SIGMET area with model supercooled liquid", f1(pct(T.sigmet_with_model_slw_km2, T.sigmet_km2)), "at the SIGMET's levels"],
+    ["Model ≥ 0.1 g/kg under a SIGMET", f1(pct(T.model_slw_high_in_sigmet_km2, T.model_slw_high_km2)), "share of that model area"],
+  ];
+  $("brKpis").innerHTML = kpis.map(([k, v, s]) => `<div class="kpi"><div class="k">${esc(k)}</div><div class="v">${esc(v)}</div><div class="s">${esc(s)}</div></div>`).join("");
+  $("brChartTitle").textContent = `Share of ${fir === "Brazil" ? "the Brazilian FIRs" : fir} with icing, per day`;
+  const series = rows.flatMap((r) => [
+    {date: r.day, What: "Model icing potential", pct: pct(r.model_potential_km2, r.fir_area_km2)},
+    {date: r.day, What: "Model supercooled liquid", pct: pct(r.model_slw_km2, r.fir_area_km2)},
+    {date: r.day, What: "Under an icing SIGMET", pct: pct(r.sigmet_km2, r.fir_area_km2)},
+  ]);
+  const what = {domain: ["Model icing potential", "Model supercooled liquid", "Under an icing SIGMET"],
+                range: [css("--takeoff"), css("--icing"), css("--landing")]};
+  const enc = {x: {field: "date", type: "temporal", timeUnit: "utcyearmonthdate", title: null, axis: {format: "%d %b", labelAngle: 0}},
+    y: {field: "pct", type: "quantitative", title: "% of the FIR area"},
+    color: {field: "What", type: "nominal", scale: what},
+    tooltip: [{field: "date", type: "temporal", format: "%d %b %Y"}, {field: "What"}, {field: "pct", format: ".1f", title: "%"}]};
+  if (series.length) draw("chartBr", {data: {values: series}, height: 240, layer: [
+    {mark: {type: "line", strokeWidth: 2}, encoding: enc},
+    {mark: {type: "point", filled: true, size: 48}, encoding: enc}]});
+  else emptyChart("chartBr", "No data.");
+  const firRows = [...groupBy(B.daily, (r) => r.fir)].map(([k, rs]) => {
+    const t = tot(rs);
+    return {fir: k, snaps: `${t.n_sig} / ${t.n}`, sig: pct(t.sigmet_km2, t.fir_area_km2), pot: pct(t.model_potential_km2, t.fir_area_km2),
+            slw: pct(t.model_slw_km2, t.fir_area_km2), sigPot: pct(t.sigmet_with_model_potential_km2, t.sigmet_km2),
+            sigSlw: pct(t.sigmet_with_model_slw_km2, t.sigmet_km2), hiCov: pct(t.model_slw_high_in_sigmet_km2, t.model_slw_high_km2)};
+  }).sort((a, b) => ["SBAZ", "SBBS", "SBCW", "SBRE", "SBAO", "Brazil"].indexOf(a.fir) - ["SBAZ", "SBBS", "SBCW", "SBRE", "SBAO", "Brazil"].indexOf(b.fir));
+  const p1 = (v) => (v == null ? "" : v.toFixed(1));
+  table("tblBrFir", [
+    {key: "fir", label: "FIR"}, {key: "snaps", label: "Snapshots with SIGMET"}, {key: "sig", label: "Under SIGMET %", num: true, fmt: p1},
+    {key: "pot", label: "Model potential %", num: true, fmt: p1}, {key: "slw", label: "Model supercooled liquid %", num: true, fmt: p1},
+    {key: "sigPot", label: "SIGMET area with model potential %", num: true, fmt: p1},
+    {key: "sigSlw", label: "SIGMET area with model supercooled liquid %", num: true, fmt: p1},
+    {key: "hiCov", label: "Model ≥ 0.1 g/kg under a SIGMET %", num: true, fmt: p1},
+  ], firRows);
+  const sig = B.sigmets.filter((r) => fir === "Brazil" || r.fir === fir);
+  table("tblBrSig", [
+    {key: "valid", label: "Valid (UTC)", fmt: (v) => String(v).replace(/:00Z/g, "Z").replace(" / ", " → ")},
+    {key: "fir", label: "FIR"}, {key: "series", label: "No."}, {key: "severity", label: "Severity"},
+    {key: "base_ft", label: "Levels", fmt: (v, r) => `FL${String(Math.round(r.base_ft / 100)).padStart(3, "0")}–FL${String(Math.round(r.top_ft / 100)).padStart(3, "0")}`},
+    {key: "area_km2", label: "Area (km²)", num: true, fmt: (v) => Math.round(v).toLocaleString()},
+    {key: "pct_potential", label: "Volume with model potential %", num: true, fmt: p1},
+    {key: "pct_slw", label: "Volume with model supercooled liquid %", num: true, fmt: p1},
+    {key: "pct_area_slw_any_level", label: "Area with supercooled liquid at any of its levels %", num: true, fmt: p1},
+    {key: "text", label: "Message", wrap: true},
+  ], sig, {limit: 300});
+  table("tblBrRep", [{key: "time_utc", label: "Time (UTC)"}, {key: "lat", label: "Lat", num: true}, {key: "lon", label: "Lon", num: true},
+    {key: "fl", label: "FL", num: true}, {key: "icing", label: "Reported icing"}, {key: "model", label: "Model"}], B.reports);
+  $("brCases").innerHTML = (B.cases || []).length ? B.cases.map((c, i) =>
+    `<h4>${esc(c.label)}: ${esc(c.time_utc.slice(0, 16).replace("T", " "))} UTC, ${c.lat}, ${c.lon}${c.fl ? `, FL${c.fl}` : ""}</h4>` +
+    `<p class="note">GFS profile at the nearest grid point, valid ${esc((c.profile[0] || {}).valid_utc || "")}. ` +
+    (c.sigmet_source ? `${c.sigmets.length} icing SIGMET(s) valid there.` :
+      "Brazilian SIGMETs for that date need a REDEMET API key (NOAA keeps 30 days).") + `</p>` +
+    (c.sigmets || []).map((s) => `<p class="note"><code>${esc(s.text)}</code></p>`).join("") +
+    `<div id="brCase${i}"></div>`).join("") : `<div class="empty">No case study saved (icing_brazil.py case … --label NAME).</div>`;
+  (B.cases || []).forEach((c, i) => {
+    const near = c.fl ? c.profile.reduce((b, r) => (Math.abs(r.pressure_alt_ft - c.fl * 100) < Math.abs(b.pressure_alt_ft - c.fl * 100) ? r : b)) : null;
+    table(`brCase${i}`, [{key: "level_hpa", label: "hPa", num: true}, {key: "pressure_alt_ft", label: "Pressure alt (ft)", num: true,
+        fmt: (v, r) => `${v.toLocaleString()}${r === near ? " ◀" : ""}`},
+      {key: "temp_c", label: "T (°C)", num: true}, {key: "rh_pct", label: "RH %", num: true},
+      {key: "cloud_water_g_kg", label: "Cloud water (g/kg)", num: true}, {key: "model", label: "Model"}],
+      [...c.profile].reverse());
+  });
+  if (S.report) S.report.brKpis = kpis;
+}
+
 // ------------------------------------------------------------ glossary (panel/glossary.py -> data/glossary.json)
 function renderGlossary() {
   const rows = S.glossary || [];
@@ -940,6 +1064,7 @@ const PDF_SECTIONS = [
   {id: "dur", label: "Flight duration", hint: "histogram and routes"},
   {id: "break", label: "Breakdown", hint: "table by the dimension chosen in the Breakdown tab"},
   {id: "history", label: "Icing history", hint: "G-AIRMET skill by year vs NOAA GSD-50, pilot-report record"},
+  {id: "brazil", label: "Brazil icing", hint: "Brazilian icing SIGMETs vs the GFS model, by FIR"},
   {id: "glossary", label: "Glossary", hint: "acronyms and terms: POD, POFD, PSS, SIGMET, TCDS…"},
 ];
 const PDF_PREF_KEY = "flightops.pdfSections";
@@ -1152,6 +1277,18 @@ async function exportPdf(sections) {
            "within +/-30 min of the valid time, moderate-or-greater = light-moderate or worse; hit = MOG report inside, false alarm = " +
            "lighter or no-icing report inside. The G-AIRMET archive (IEM) starts in March 2021.", 7.5);
     }
+    if (want.has("brazil") && R.charts.chartBr) {
+      const first = await prepRow(["chartBr"], CW);
+      section("Brazil icing: SIGMETs vs the GFS model", first.rowH);
+      para($("brIntro").textContent);
+      if (R.brKpis) para(R.brKpis.map(([k, v]) => `${k}: ${v}`).join(" | "));
+      placeRow(first);
+      tbl("tblBrFir", "By FIR", 10);
+      tbl("tblBrSig", "Icing SIGMETs", 40, {skip: ["text"]});
+      para("Model icing potential: -20 to 0 C and RH >= 85 % (GFS 0.25 deg, 1000-300 hPa, every 3 h); supercooled liquid: the same with " +
+           "model cloud liquid water. SIGMET shares are measured at the SIGMET's own levels. The model is not the truth: agreement means " +
+           "forecaster and model see the same thing.", 7.5);
+    }
     if (want.has("break")) {
       section(`Breakdown by ${R.dimLabel.replace(" (takeoffs/landings only)", "")}`);
       tbl("tblBreak", "", 30);
@@ -1163,7 +1300,7 @@ async function exportPdf(sections) {
     y += 2;
 
     para("Data: OpenSky Network ADS-B state vectors and aircraft database; NOAA Aviation Weather Center METARs, SIGMETs, " +
-         "G-AIRMETs and PIREPs; Open-Meteo model data; OurAirports. Takeoffs, landings and runways are estimated from sampled " +
+         "G-AIRMETs and PIREPs; NOAA GFS and Open-Meteo model data; DECEA SIGMETs; VAT-Spy FIR boundaries (CC BY-SA 4.0); OurAirports. Takeoffs, landings and runways are estimated from sampled " +
          "positions; icing means the flight crossed airspace with forecast or reported icing, not that ice accreted. " +
          "Not for operational use.", 7.5);
 
@@ -1204,7 +1341,7 @@ async function boot() {
   buildFilters();
   for (const id of ["from", "to", "conf", "threshold", "dim", "tcdsOnly"]) $(id).addEventListener("change", update);
   $("threshold").addEventListener("input", () => { $("thresholdv").textContent = $("threshold").value; });
-  for (const id of ["histLead", "histSeason"]) {
+  for (const id of ["histLead", "histSeason", "brFir"]) {
     document.querySelectorAll(`#${id} button`).forEach((b) => b.addEventListener("click", () => {
       document.querySelectorAll(`#${id} button`).forEach((x) => x.setAttribute("aria-pressed", String(x === b)));
       update();

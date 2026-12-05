@@ -12,7 +12,7 @@ import pandas as pd
 
 from aircraft_tracker.config import DATA_DIR
 
-from . import wx_sources
+from . import gfs, wx_sources
 from .geometry import haversine_km, points_in_polygon, polygon_bbox
 from .model import icing_potential
 from .trajectories import load_trajectories
@@ -166,29 +166,47 @@ def match_pireps(traj: pd.DataFrame, pireps: list[dict], radius_km: float = PIRE
     return rows
 
 
-def match_model(traj: pd.DataFrame, day: dt.date, max_locations: int) -> list[dict]:
-    pts = icing_potential(traj, day, max_locations=max_locations)
-    hits = pts[pts["model_icing"]]
+def _model_rows(pts: pd.DataFrame, hits: pd.DataFrame, evidence_id: str, severity: str, text: str) -> list[dict]:
     if hits.empty:
         return []
-    rows = _summarize(
-        hits,
-        evidence_kind="model",
-        source="MODEL",
-        evidence_id="open-meteo T/RH",
-        severity="potential",
-        severity_rank=0,
-        evidence_text="Supercooled (-20..0 C) and RH >= 85 % at flight level",
-    )
+    rows = _summarize(hits, evidence_kind="model", source="MODEL", evidence_id=evidence_id,
+                      severity=severity, severity_rank=0, evidence_text=text)
     # A flight can cross several separate icing-potential stretches, so
     # duration_min overstates it; minutes_in_icing counts the time inside.
     step = pts.sort_values(["flight_id", "time"]).groupby("flight_id")["time"].diff().groupby(pts["flight_id"]).median()
-    agg = hits.groupby("flight_id").agg(
-        model_min_temp_c=("model_temp_c", "min"), model_max_rh=("model_rh", "max"), n=("time", "size"),
-    )
+    named = {"n": ("time", "size")}
+    for col, how in (("model_temp_c", "min"), ("model_rh", "max"), ("model_code", "max")):
+        if col in hits:
+            named[{"model_temp_c": "model_min_temp_c", "model_rh": "model_max_rh", "model_code": "model_max_code"}[col]] = (col, how)
+    agg = hits.groupby("flight_id").agg(**named)
     agg["model_minutes_in_icing"] = (agg["n"] * step.reindex(agg.index).fillna(0) / 60).round(1)
     extra = agg.drop(columns="n").to_dict("index")
     return [{**row, **extra[row["flight_id"]]} for row in rows]
+
+
+def match_model(traj: pd.DataFrame, day: dt.date, max_locations: int) -> list[dict]:
+    """Model icing potential along every trajectory: the global GFS grids
+    (gfs.py) when they exist for the day, otherwise Open-Meteo, which is
+    limited to max_locations grid cells."""
+    if gfs.day_path(day).exists():
+        pts = traj[traj["alt_ft"] <= gfs.LEVELS_FT[-1] + 1500].copy()
+        pts["model_code"] = gfs.at_points(pts["time"].to_numpy(), pts["lat"].to_numpy(),
+                                          pts["lon"].to_numpy(), pts["alt_ft"].to_numpy())
+        pts = pts[pts["model_code"] >= 0]
+        hits = pts[pts["model_code"] >= gfs.POTENTIAL]
+        if hits.empty:
+            return []
+        # one row per flight, labelled by the strongest model signal met
+        slw = hits.groupby("flight_id")["model_code"].transform("max") >= gfs.SLW
+        rows = []
+        for sev, part in (("supercooled liquid", hits[slw]), ("potential", hits[~slw])):
+            rows += _model_rows(pts, part, "GFS 0.25 deg", sev,
+                                "GFS: -20..0 C and RH >= 85 % at flight level"
+                                + (", with model cloud liquid water" if sev != "potential" else ""))
+        return rows
+    pts = icing_potential(traj, day, max_locations=max_locations)
+    return _model_rows(pts, pts[pts["model_icing"]], "open-meteo T/RH", "potential",
+                       "Supercooled (-20..0 C) and RH >= 85 % at flight level")
 
 
 def flight_summary(exposures: pd.DataFrame) -> pd.DataFrame:

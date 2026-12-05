@@ -6,3 +6,4 @@ beautifulsoup4>=4.12
 streamlit
 fpdf2
 vl-convert-python
+eccodes>=2.37  # GRIB decoding for the GFS grids (wheel bundles the library)

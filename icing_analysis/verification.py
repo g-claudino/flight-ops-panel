@@ -1,5 +1,5 @@
 """Forecast vs observed icing: verify icing advisories (and the simple
-Open-Meteo T/RH rule) against pilot reports, the way NCAR/NOAA verify icing
+model T/RH rule, from the GFS grids or Open-Meteo) against pilot reports, the way NCAR/NOAA verify icing
 forecasts (Brown et al. 1997, Weather and Forecasting 12, 890-914):
 
   PODy      share of icing ("yes") PIREPs inside a valid advisory, at their level
@@ -24,7 +24,7 @@ import requests
 
 from aircraft_tracker.config import DATA_DIR
 
-from . import wx_sources
+from . import gfs, wx_sources
 from .geometry import points_in_polygon, polygon_bbox
 from .model import icing_potential
 
@@ -41,7 +41,9 @@ PRODUCTS = {
     "Any US advisory": ({"G-AIRMET", "US_SIGMET", "US_AIRMET"}, "us"),
     "International SIGMET": ({"SIGMET"}, "non_us"),
 }
-MODEL_PRODUCT = "Model T/RH rule (US)"
+MODEL_PRODUCT = "Model T/RH rule (US)"  # Open-Meteo, used when there is no GFS grid for the day
+# global GFS grids (gfs.py): product -> lowest icing code that counts as "forecast"
+GFS_PRODUCTS = {"GFS T/RH rule (US)": gfs.POTENTIAL, "GFS supercooled liquid (US)": gfs.SLW}
 COUNT_COLUMNS = ["n_yes", "hit_yes", "n_mod", "hit_mod", "n_no", "correct_no"]
 
 log = logging.getLogger(__name__)
@@ -124,6 +126,20 @@ def coverage(advisories: list, day: dt.date) -> tuple[float, float]:
     return 100 * float(np.mean(areas)), 100 * float(np.mean(volumes))
 
 
+def gfs_coverage(day: dt.date, threshold: int) -> tuple[float, float]:
+    """Time-averaged share of the US domain's area (any level) and airspace
+    (1000-300 hPa) where the GFS grid has an icing code >= threshold."""
+    grid = gfs.load_day(day)
+    if grid is None:
+        return np.nan, np.nan
+    lat0, lon0, lat1, lon1 = US_DOMAIN
+    lats, lons = gfs.grid_lat_lon()
+    rows = np.where((lats >= lat0) & (lats <= lat1))[0]
+    cols = np.where((lons >= lon0 + 360) & (lons <= lon1 + 360))[0]
+    flagged = grid.codes[:, :, rows][:, :, :, cols] >= threshold  # time, level, lat, lon
+    return 100 * float(flagged.any(axis=1).mean()), 100 * float(flagged.mean())
+
+
 def _counts(df: pd.DataFrame, forecast: pd.Series) -> dict:
     yes, no = df["kind"] == "yes", df["kind"] == "no"
     return {
@@ -169,7 +185,19 @@ def verify_day(day: dt.date, use_model: bool = True, model_max_locations: int = 
             rows.append({"date": day.isoformat(), "product": product, **_counts(sub, flag[sub.index]),
                          "area_pct": round(area, 2), "volume_pct": round(volume, 2), "n_areas": len(advs)})
 
-        if use_model:
+        if use_model and gfs.day_path(day).exists():
+            code = gfs.at_points(pireps["time"].to_numpy(), pireps["lat"].to_numpy(), pireps["lon"].to_numpy(),
+                                 ((pireps["lo_ft"] + pireps["hi_ft"]) / 2).to_numpy())
+            pireps["gfs_code"] = code
+            rated = pireps["in_us"] & (code >= 0)
+            for product, threshold in GFS_PRODUCTS.items():
+                flag = pd.Series(code >= threshold, index=pireps.index)
+                pireps[f"in_{product}"] = flag
+                area, volume = gfs_coverage(day, threshold)
+                rows.append({"date": day.isoformat(), "product": product,
+                             **_counts(pireps[rated], flag[rated]),
+                             "area_pct": round(area, 2), "volume_pct": round(volume, 2), "n_areas": 0})
+        elif use_model:
             us = pireps[pireps["in_us"]]
             pts = pd.DataFrame({
                 "flight_id": us.index.astype(str), "icao24": "", "time": us["time"], "lat": us["lat"],

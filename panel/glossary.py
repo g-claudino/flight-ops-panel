@@ -55,8 +55,18 @@ GLOSSARY: list[tuple[str, str, str, str]] = [
      "Block of airspace for which one country provides air traffic and weather services, e.g. SBBS Brasília, "
      "SBCW Curitiba, SBRE Recife, SBAZ Amazônica, SBAO Atlântico."),
     ("Weather products", "Model icing potential", "Model-diagnosed icing conditions",
-     "Points of a flight where the weather model has −20 to 0 °C and relative humidity (RH) ≥ 85 %: conditions "
-     "where icing is possible, with no report or advisory behind it."),
+     "Where the weather model (GFS, or Open-Meteo when no GFS grid exists) has −20 to 0 °C and relative humidity "
+     "(RH) ≥ 85 %: conditions where icing is possible, with no report or advisory behind it."),
+    ("Weather products", "Supercooled liquid (SLW)", "Supercooled liquid water",
+     "Cloud droplets still liquid below 0 °C; they freeze on contact with an airframe, so they are what causes icing. "
+     "Here: model icing potential where GFS also has cloud liquid water (≥ 0.01 g/kg; ≥ 0.1 g/kg as a rough "
+     "proxy for stronger icing). Model cloud water is a grid-box average and is often missing where pilots report icing."),
+    ("Weather products", "GAMET", "Area forecast for low-level flights",
+     "Brazilian/ICAO text forecast for an FIR below FL100 (or FL150), including moderate icing, which SIGMETs don't "
+     "cover. Available through REDEMET."),
+    ("Weather products", "TS SIGMET", "Thunderstorm SIGMET",
+     "SIGMET for thunderstorms (e.g. EMBD TS, OBSC TS); severe icing inside the cumulonimbus is implied, so tropical "
+     "convective icing is usually warned for this way rather than with an icing SIGMET."),
     # ------------------------------------------------------------ flights and wind
     ("Flights and wind", "ADS-B", "Automatic Dependent Surveillance–Broadcast",
      "Aircraft broadcasting their GPS position, altitude and speed; received by the OpenSky Network's ground stations."),
@@ -96,6 +106,16 @@ GLOSSARY: list[tuple[str, str, str, str]] = [
      "January–March 2013. The reference for the Icing history tab."),
     ("Sources", "NOAA / AWC", "National Oceanic and Atmospheric Administration / Aviation Weather Center",
      "Source of METARs, SIGMETs, AIRMETs, G-AIRMETs and PIREPs."),
+    ("Sources", "GFS", "Global Forecast System (NOAA)",
+     "Global weather model, 0.25° grid (~28 km), read from NOAA's public AWS archive (from 2021): temperature, "
+     "humidity and cloud water at 17 pressure levels, every 3 h. Pressure levels are converted to flight levels with "
+     "the standard atmosphere."),
+    ("Sources", "DECEA / REDEMET", "Departamento de Controle do Espaço Aéreo / Rede de Meteorologia do Comando da Aeronáutica",
+     "Brazil's air navigation service and its aviation weather network: issues the Brazilian SIGMETs and GAMETs. "
+     "The REDEMET API (free key) gives their full history; NOAA relays the SIGMETs but keeps 30 days."),
+    ("Sources", "VAT-Spy FIR boundaries", "",
+     "FIR outlines from the VATSIM community's VAT-Spy data (CC BY-SA 4.0), close to but not the official AIP; used "
+     "to measure areas per Brazilian FIR."),
     ("Sources", "IEM", "Iowa Environmental Mesonet", "Iowa State University archive of PIREPs and G-AIRMETs used for the long-term record."),
     ("Sources", "OpenSky Network", "", "Research network of ADS-B receivers; source of the aircraft positions and the aircraft database."),
 ]

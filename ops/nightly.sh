@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Nightly job (run by flight-nightly.timer shortly after 00:00 UTC):
-#   1. analyse yesterday (UTC): takeoffs/landings, crosswind, icing, verification
+#   1. analyse yesterday (UTC): GFS icing grids + Brazilian SIGMET comparison,
+#      takeoffs/landings, crosswind, icing, verification
 #   2. pack finished days of raw snapshots into one compressed file per day
 #   3. refresh the long-term icing record for the current month
 #   4. export the site summaries and push docs/ to GitHub Pages
@@ -12,6 +13,9 @@ DAY=$(date -u -d yesterday +%F)
 failed=0
 step() { echo "== $*"; "$@" || { echo "!! failed: $*"; failed=1; }; }
 
+# Global GFS icing grids for the day first (build_day.py uses them for the
+# model exposure of every flight), then Brazilian SIGMETs vs the model.
+step "$PY" icing_brazil.py update "$DAY"
 step "$PY" build_day.py "$DAY"
 # Compress every finished day of raw snapshots into data/raw/DAY.parquet
 # (lossless, ~3.5x smaller); today's day keeps its per-poll files.

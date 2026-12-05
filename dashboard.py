@@ -10,6 +10,8 @@ been processed with build_day.py.
 """
 from __future__ import annotations
 
+import json
+
 import altair as alt
 import pandas as pd
 import streamlit as st
@@ -17,6 +19,7 @@ import streamlit as st
 from panel.data import CONFIDENCE_ORDER, UNKNOWN, Filters, data_signature, load_all
 from panel.glossary import as_rows as glossary_rows
 from panel.report import SECTIONS, ChartItem, ReportContent, TableItem, build_pdf
+from icing_analysis import brazil
 from icing_analysis.history import GSD50_REFERENCE, HISTORY_DIR, load_history, summarize
 from icing_analysis.verification import COUNT_COLUMNS, scores as verification_scores
 
@@ -260,8 +263,8 @@ REPORT = ReportContent(
     ],
 )
 
-tab_time, tab_wind, tab_ice, tab_flights, tab_break, tab_hist, tab_gloss = st.tabs(
-    ["Over time", "Crosswind", "Icing", "Flight duration", "Breakdown", "Icing history", "Glossary"]
+tab_time, tab_wind, tab_ice, tab_flights, tab_break, tab_hist, tab_br, tab_gloss = st.tabs(
+    ["Over time", "Crosswind", "Icing", "Flight duration", "Breakdown", "Icing history", "Brazil icing", "Glossary"]
 )
 
 # ---------------------------------------------------------------- over time
@@ -691,6 +694,93 @@ with tab_hist:
             "correct_no": "Correct no", "volume_pct": "Airspace covered %"})
         st.dataframe(hist_table, width="stretch", hide_index=True)
         REPORT.tables["hist"] = TableItem(f"G-AIRMET verification by year ({lead} h lead, {season.lower()})", hist_table, limit=20)
+
+# ---------------------------------------------------------------- Brazil: SIGMETs vs GFS (icing_brazil.py)
+@st.cache_data(show_spinner="Loading the Brazil comparison…")
+def get_brazil(signature: tuple):
+    return {k: brazil.load_comparisons(k) for k in ("firs", "sigmets", "reports")}
+
+
+with tab_br:
+    br_files = sorted(brazil.BR_DIR.glob("compare_*.csv")) if brazil.BR_DIR.exists() else []
+    br = get_brazil(tuple((f.name, f.stat().st_mtime) for f in br_files))
+    firs = br["firs"]
+    if firs.empty:
+        st.info("No Brazil comparison yet. Build it with `python icing_brazil.py update --last-days 30`.")
+    else:
+        st.caption(
+            f"Brazilian icing SIGMETs compared with the global GFS model, {firs['day'].min()} – {firs['day'].max()} "
+            f"({firs['day'].nunique()} day(s)), every 3 h. Independent of the filters on the left. "
+            + ("SIGMETs from REDEMET (DECEA). " if brazil.redemet_key() else
+               "SIGMETs from NOAA's relay of DECEA's messages (30 days kept; set REDEMET_API_KEY for the full history). ")
+            + "In the tropics most icing sits in convective cloud, warned for by thunderstorm SIGMETs, not icing SIGMETs."
+        )
+        fir_choice = st.segmented_control("FIR", ["Brazil", *brazil.BR_FIRS], default="Brazil", key="br_fir") or "Brazil"
+        sel = firs[firs["fir"] == fir_choice]
+        daily = sel.groupby("day")[brazil.AREA_COLUMNS].mean()
+        lines = pd.DataFrame({
+            "Model icing potential": 100 * daily["model_potential_km2"] / daily["fir_area_km2"],
+            "Model supercooled liquid": 100 * daily["model_slw_km2"] / daily["fir_area_km2"],
+            "Under an icing SIGMET": 100 * daily["sigmet_km2"] / daily["fir_area_km2"],
+        }).reset_index().melt(id_vars="day", var_name="What", value_name="pct")
+        lines["day"] = pd.to_datetime(lines["day"])
+        base = alt.Chart(lines).encode(
+            x=alt.X("day:T", title=None), y=alt.Y("pct:Q", title="% of the FIR area"),
+            color=alt.Color("What:N", scale=alt.Scale(domain=["Model icing potential", "Model supercooled liquid",
+                                                              "Under an icing SIGMET"], range=SCORE_COLORS),
+                            legend=alt.Legend(orient="top", title=None)),
+            tooltip=[alt.Tooltip("day:T", format="%d %b %Y"), "What", alt.Tooltip("pct:Q", format=".1f")],
+        )
+        br_chart = (base.mark_line(strokeWidth=2) + base.mark_point(size=48, filled=True)).properties(height=260)
+        st.subheader(f"Share of {'the Brazilian FIRs' if fir_choice == 'Brazil' else fir_choice} with icing, per day")
+        st.altair_chart(br_chart, width="stretch")
+        REPORT.charts["br_daily"] = ChartItem(f"Share of {fir_choice} with icing, per day", br_chart)
+        REPORT.br_note = (f"Brazilian icing SIGMETs vs GFS, {firs['day'].min()} - {firs['day'].max()}; FIR shown: {fir_choice}.")
+
+        st.subheader("By FIR")
+        fs = brazil.fir_summary(firs).rename(columns={
+            "fir": "FIR", "snapshots": "Snapshots", "with_sigmet": "With SIGMET",
+            "model_potential_pct_of_fir": "Model potential %", "model_slw_pct_of_fir": "Model supercooled liquid %",
+            "model_slw_high_pct_of_fir": "Model >= 0.1 g/kg %", "sigmet_pct_of_fir": "Under SIGMET %",
+            "sigmet_area_with_model_potential_pct": "SIGMET area with model potential %",
+            "sigmet_area_with_model_slw_pct": "SIGMET area with model supercooled liquid %",
+            "model_slw_high_under_sigmet_pct": "Model >= 0.1 g/kg under a SIGMET %"})
+        st.dataframe(fs, width="stretch", hide_index=True)
+        st.caption("Areas are time averages over the 3-hourly snapshots. SIGMET shares are measured at the SIGMET's own "
+                   "levels. The model is not the truth: agreement means forecaster and model see the same thing.")
+        REPORT.tables["br_fir"] = TableItem("By FIR", fs, limit=10)
+
+        sig = br["sigmets"]
+        if len(sig):
+            if fir_choice != "Brazil":
+                sig = sig[sig["fir"] == fir_choice]
+            sig_t = sig.groupby(["day", "fir", "series", "valid"], sort=False).agg(
+                severity=("severity", "first"), base_ft=("base_ft", "first"), top_ft=("top_ft", "first"),
+                area_km2=("area_km2", "mean"), pct_potential=("pct_potential", "mean"), pct_slw=("pct_slw", "mean"),
+                pct_area_slw_any_level=("pct_area_slw_any_level", "mean"), text=("text", "first"),
+            ).reset_index().round(1).sort_values("valid", ascending=False).rename(columns={
+                "valid": "Valid", "fir": "FIR", "series": "No.", "severity": "Severity", "base_ft": "Base (ft)",
+                "top_ft": "Top (ft)", "area_km2": "Area (km²)", "pct_potential": "Volume with model potential %",
+                "pct_slw": "Volume with model supercooled liquid %",
+                "pct_area_slw_any_level": "Area with supercooled liquid at any of its levels %", "text": "Message"})
+            st.subheader("Icing SIGMETs")
+            st.dataframe(sig_t.drop(columns="day"), width="stretch", hide_index=True)
+            REPORT.tables["br_sig"] = TableItem("Icing SIGMETs", sig_t.drop(columns=["day", "Message"]), limit=40)
+
+        for case_file in sorted(brazil.BR_DIR.glob("case_*.json")):
+            case = json.loads(case_file.read_text())
+            st.subheader(f"Case: {case['label']}, {case['time_utc'][:16].replace('T', ' ')} UTC")
+            st.caption(f"GFS profile at {case['lat']}, {case['lon']}"
+                       + (f" (FL{case['fl']:03d} of interest)" if case.get("fl") else "")
+                       + (f"; {len(case['sigmets'])} icing SIGMET(s) valid there." if case.get("sigmet_source")
+                          else "; Brazilian SIGMETs for that date need a REDEMET API key."))
+            for s_ in case.get("sigmets", []):
+                st.code(s_["text"], language=None)
+            st.dataframe(pd.DataFrame(case["profile"]).iloc[::-1], width="stretch", hide_index=True)
+
+        if len(br["reports"]):
+            st.subheader("Pilot reports with an icing group over Brazil")
+            st.dataframe(br["reports"].drop(columns=["raw"], errors="ignore"), width="stretch", hide_index=True)
 
 # ---------------------------------------------------------------- glossary
 with tab_gloss:

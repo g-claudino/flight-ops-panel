@@ -60,8 +60,19 @@ class AwcClient:
         self.timeout = timeout
 
     def get(self, endpoint: str, **params) -> list[dict]:
-        resp = self.session.get(f"{API_URL}/{endpoint}", params={"format": "json", **params}, timeout=self.timeout)
-        time.sleep(REQUEST_PAUSE_S)
+        for attempt in range(4):  # NOAA returns the odd 502/503
+            try:
+                resp = self.session.get(f"{API_URL}/{endpoint}", params={"format": "json", **params},
+                                        timeout=self.timeout)
+            except requests.ConnectionError:
+                if attempt == 3:
+                    raise
+                time.sleep(10 * (attempt + 1))
+                continue
+            time.sleep(REQUEST_PAUSE_S)
+            if resp.status_code < 500 or attempt == 3:
+                break
+            time.sleep(10 * (attempt + 1))
         if resp.status_code == 204:
             return []
         resp.raise_for_status()

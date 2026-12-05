@@ -5,7 +5,8 @@
     python export_site.py                 # every analysed day
     python export_site.py --last-days 30  # keep the site small
 
-Writes docs/data/index.json (days, aircraft types, airports) and one
+Writes docs/data/index.json (days, aircraft types, airports), brazil.json
+(Brazilian icing SIGMETs vs the GFS model, icing_brazil.py) and one
 docs/data/day-YYYY-MM-DD.json per day with summaries: counts and crosswind
 statistics per airport and aircraft type/manufacturer/registration
 country/operator, routes, icing counts, and the notable events (strong
@@ -25,6 +26,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from icing_analysis import brazil
 from icing_analysis.history import load_history
 from panel.data import CROSSWIND_REFERENCE, UNKNOWN, load_all
 from panel.glossary import as_rows as glossary_rows
@@ -44,6 +46,44 @@ def _table(df: pd.DataFrame, columns: dict[str, str]) -> dict:
     out = out.astype(object).where(out.notna(), None)
     rows = [[v.item() if isinstance(v, np.generic) else v for v in row] for row in out.itertuples(index=False)]
     return {"cols": list(out.columns), "rows": rows}
+
+
+# ------------------------------------------------------------ Brazil vs GFS (icing_brazil.py)
+def _brazil(last_days: int | None) -> dict | None:
+    """Brazilian icing SIGMETs compared with the GFS grids: per day and FIR,
+    area sums over the 3-hourly snapshots (divide by n for the average),
+    one row per SIGMET, pilot reports, and saved case studies."""
+    start = (dt.datetime.now(dt.timezone.utc).date() - dt.timedelta(days=last_days)) if last_days else None
+    firs = brazil.load_comparisons("firs", start)
+    if firs.empty:
+        return None
+    daily = firs.groupby(["day", "fir"]).agg(
+        n=("time_utc", "size"), n_sig=("sigmet_km2", lambda x: int((x > 0).sum())),
+        **{c: (c, "sum") for c in brazil.AREA_COLUMNS},
+    ).reset_index()
+    sig = brazil.load_comparisons("sigmets", start)
+    if len(sig):
+        sig = sig.groupby(["day", "fir", "series", "valid"], sort=False).agg(
+            severity=("severity", "first"), base_ft=("base_ft", "first"), top_ft=("top_ft", "first"),
+            n=("time_utc", "size"), area_km2=("area_km2", "mean"), pct_potential=("pct_potential", "mean"),
+            pct_slw=("pct_slw", "mean"), pct_slw_high=("pct_slw_high", "mean"),
+            pct_area_slw_any_level=("pct_area_slw_any_level", "mean"), source=("source", "first"), text=("text", "first"),
+        ).reset_index().round(1).sort_values(["day", "valid"], ascending=False)
+    rep = brazil.load_comparisons("reports", start)
+    sources = {}
+    for p in sorted(brazil.BR_DIR.glob("messages_*.json")):
+        if p.stem[-10:] in set(daily["day"]):
+            sources[p.stem[-10:]] = json.loads(p.read_text()).get("sigmet_source")
+    cases = [json.loads(p.read_text()) for p in sorted(brazil.BR_DIR.glob("case_*.json"))]
+    return {
+        "days": sorted(daily["day"].unique().tolist()),
+        "sigmet_sources": sources,
+        "daily": _table(daily, {c: c for c in daily.columns}),
+        "sigmets": _table(sig, {c: c for c in sig.columns}) if len(sig) else {"cols": [], "rows": []},
+        "reports": _table(rep, {c: c for c in ("time_utc", "lat", "lon", "fl", "icing", "model")})
+                   if len(rep) else {"cols": [], "rows": []},
+        "cases": cases,
+    }
 
 
 # ------------------------------------------------------------ summaries
@@ -243,6 +283,10 @@ def main() -> None:
         }
         (SITE_DATA / "history.json").write_text(json.dumps(history, separators=(",", ":")))
         log.info("Exported icing history: %d month x lead rows", len(monthly))
+    br = _brazil(args.last_days)
+    if br:
+        (SITE_DATA / "brazil.json").write_text(json.dumps(br, ensure_ascii=False, separators=(",", ":")))
+        log.info("Exported the Brazil comparison: %d day(s)", len(br["days"]))
     size_mb = sum(f.stat().st_size for f in SITE_DATA.iterdir()) / 1e6
     log.info("Exported %d day(s), %d events, %d aircraft types, %.1f MB -> %s",
              len(days), len(ev_out), len(types), size_mb, SITE_DATA)

@@ -11,7 +11,11 @@ retention), e.g. from cron shortly after midnight UTC:
 
     python build_day.py 2026-12-04
     python build_day.py yesterday
-    python build_day.py 2026-12-04 --no-model   # skip Open-Meteo icing potential
+    python build_day.py 2026-12-04 --no-model   # skip the model icing potential
+
+The model icing potential uses the global GFS grids when they exist for the
+day (python icing_brazil.py update DAY, run first by ops/nightly.sh) and
+Open-Meteo otherwise.
 """
 from __future__ import annotations
 
@@ -43,7 +47,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("date", help="UTC date YYYY-MM-DD, 'today' or 'yesterday'")
     parser.add_argument("--no-icing", action="store_true")
-    parser.add_argument("--no-model", action="store_true", help="icing without the Open-Meteo model")
+    parser.add_argument("--no-model", action="store_true", help="icing without the model (GFS / Open-Meteo)")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 
