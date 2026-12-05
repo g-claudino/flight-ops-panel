@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Nightly job (run by flight-nightly.timer shortly after 00:00 UTC):
 #   1. analyse yesterday (UTC): takeoffs/landings, crosswind, icing, verification
-#   2. refresh the long-term icing record for the current month
-#   3. export the site data and push docs/ to GitHub Pages
+#   2. pack finished days of raw snapshots into one compressed file per day
+#   3. refresh the long-term icing record for the current month
+#   4. export the site summaries and push docs/ to GitHub Pages
 # Each step runs even if an earlier one fails; the job exits non-zero if any failed.
 set -uo pipefail
 cd "$(dirname "$0")/.."
@@ -12,6 +13,9 @@ failed=0
 step() { echo "== $*"; "$@" || { echo "!! failed: $*"; failed=1; }; }
 
 step "$PY" build_day.py "$DAY"
+# Compress every finished day of raw snapshots into data/raw/DAY.parquet
+# (lossless, ~3.5x smaller); today's day keeps its per-poll files.
+step "$PY" pack_raw.py
 
 # Long-term icing record: re-download this month; in the first days of a month
 # also last month, whose final days were still missing.

@@ -20,7 +20,7 @@ import datetime as dt
 import logging
 import sys
 
-from aircraft_tracker.config import RAW_DIR
+from aircraft_tracker.raw_store import has_day
 from crosswind_analysis.airports import load_reference
 from crosswind_analysis.pipeline import run as run_crosswind
 from extract_events import extract
@@ -48,7 +48,7 @@ def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 
     day = parse_day(args.date)
-    has_raw = any((RAW_DIR / day.isoformat()).glob("snapshot_*.parquet"))
+    has_raw = has_day(day)
     if has_raw:
         extract(day)
     else:

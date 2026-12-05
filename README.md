@@ -79,8 +79,14 @@ altitude/track detail, at the cost of more API credits.
   short final). Rebuild both from raw snapshots with
   `python extract_events.py YYYY-MM-DD`.
 - `data/raw/YYYY-MM-DD/snapshot_HHMMSS.parquet` — raw state-vector snapshots
-  (optional, controlled by `--raw-every`), useful if you want full
-  trajectories rather than just flight summaries.
+  of the day being collected, one file per poll (controlled by `--raw-every`).
+  Takeoffs/landings, flights and icing trajectories are all rebuilt from them.
+- `data/raw/YYYY-MM-DD.parquet` — a finished day packed into one file by
+  `python pack_raw.py` (run nightly). Lossless: rows sorted by aircraft and
+  time, positions/altitudes/speeds stored as scaled integers, zstd
+  compressed, about 3.5x smaller. The packed file is read back and compared
+  value by value before the per-poll files are deleted. Every script reads
+  both forms (`aircraft_tracker/raw_store.py`).
 
 ### Analysis
 
@@ -335,18 +341,34 @@ on the public site, in the browser with jsPDF.
 
 ### Public version (GitHub Pages)
 
-`docs/index.html` is a static twin of the panel (same filters and metrics,
-computed in the browser), published at
-<https://g-claudino.github.io/flight-ops-panel/>. To update it after
-processing new days:
+`docs/index.html` is the public version of the panel, computed in the
+browser and published at <https://g-claudino.github.io/flight-ops-panel/>.
+To keep it small with global data, it is built from **daily summaries**
+rather than one row per flight:
+
+- takeoffs/landings counted per airport, manufacturer, type, registration
+  country, operator and runway confidence, with crosswind sum/max and a
+  1-kt crosswind histogram (so the threshold slider and categories work);
+  the same groups carry the comparison with the maximum demonstrated
+  crosswind;
+- routes (takeoff → landing) with their durations, icing counts and tracked
+  flights, per aircraft type/manufacturer/registration country;
+- events listed individually only when notable: crosswind ≥ 15 kt or ≥ 50%
+  of the type's maximum demonstrated, and icing encounters (up to 1,000 a
+  day, most severe first).
+
+Filters: period, manufacturer, type, registration country, takeoff and
+landing airport country, runway confidence. The specific-aircraft and
+callsign filters exist only in the local panel (`dashboard.py`), which
+keeps every row. To update the site after processing new days:
 
 ```bash
-python export_site.py --last-days 60   # writes docs/data/
+python export_site.py --last-days 90   # writes docs/data/
 git add docs && git commit -m "Update site data" && git push
 ```
 
-Everything in `docs/data/` is public: callsigns, ICAO24 addresses,
-crosswind and icing results. Raw data in `data/` is never committed.
+Everything in `docs/data/` is public (including the callsigns and
+registrations of the notable events). Raw data in `data/` is never committed.
 
 ### Running it unattended (systemd user units)
 
@@ -357,8 +379,9 @@ crosswind and icing results. Raw data in `data/` is never committed.
   if it stops.
 - `flight-nightly.timer`: at 00:45 UTC it runs `ops/nightly.sh`. That
   rebuilds yesterday from the raw snapshots (events and flights), runs
-  crosswind, icing and verification, refreshes this month of the icing
-  history, exports the last 90 days to `docs/data/` and pushes `docs/`.
+  crosswind, icing and verification, packs the finished raw days
+  (`pack_raw.py`), refreshes this month of the icing history, exports the
+  last 90 days to `docs/data/` and pushes `docs/`.
 
 ```bash
 cp ops/*.service ops/*.timer ~/.config/systemd/user/ && systemctl --user daemon-reload
@@ -368,8 +391,9 @@ journalctl --user -u flight-nightly -n 100      # last nightly run
 ```
 
 User units stop when you log out. To keep them running without a login
-session, enable lingering with `loginctl enable-linger $USER`. Global
-polling stores about 300 MB of raw snapshots a day.
+session, enable lingering with `loginctl enable-linger $USER` (enabled on
+this machine). Global polling writes about 300 MB of per-poll snapshots a
+day; packed, a finished day takes about 85 MB (roughly 30 GB a year).
 
 ---
 

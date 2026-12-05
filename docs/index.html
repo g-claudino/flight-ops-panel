@@ -152,10 +152,6 @@ h3.sect { font-size: 17px; margin: 22px 0 10px; }
       </div>
     </div>
     <div id="chipfields"></div>
-    <div class="field">
-      <label for="callsign">Callsign contains</label>
-      <input type="text" id="callsign" placeholder="e.g. UAL, JAL39" autocomplete="off">
-    </div>
     <h3>Crosswind settings</h3>
     <div class="field">
       <label for="conf">Minimum runway confidence</label>
@@ -195,7 +191,8 @@ h3.sect { font-size: 17px; margin: 22px 0 10px; }
       <div class="card"><h3>Crosswind distribution</h3><div class="chart" id="chartDist"></div></div>
       <div class="card"><h3>By airport</h3><div id="tblAirports"></div></div>
       <div class="card"><h3>Strongest crosswinds</h3><div id="tblStrong"></div>
-        <p class="note">Headwind below zero is a tailwind. Crosswind uses the METAR's mean wind; gust crosswind uses the reported gust.</p></div>
+        <p class="note">Lists the events with at least 15 kt of crosswind or 50% of the type's maximum demonstrated (the 200 strongest shown).
+        Headwind below zero is a tailwind. Crosswind uses the METAR's mean wind; gust crosswind uses the reported gust.</p></div>
       <h3 class="sect">Compared with the maximum demonstrated crosswind</h3>
       <div class="kpis" id="refKpis"></div>
       <div class="card"><h3>Average crosswind as % of maximum demonstrated, by type</h3><div class="chart" id="chartRef"></div></div>
@@ -210,9 +207,10 @@ h3.sect { font-size: 17px; margin: 22px 0 10px; }
 
     <section class="panel" data-panel="ice" hidden>
       <div class="kpis" id="iceKpis"></div>
-      <label class="toggle"><input type="checkbox" id="showModel"> Include model-only icing potential</label>
       <div class="card"><div id="tblIce"></div>
-        <p class="note">ADS-B cannot show ice accretion: these flights flew through airspace where icing was forecast or reported (icing SIGMET/AIRMET areas, pilot reports) or, for the model, where supercooled near-saturated air was likely.</p></div>
+        <p class="note">Flights through icing advisories or near icing pilot reports, most severe first (up to 1,000 a day are listed; the counts above include all).
+        ADS-B cannot show ice accretion: these flights flew through airspace where icing was forecast or reported (icing SIGMET/AIRMET areas, pilot reports);
+        model-only potential (supercooled, near-saturated air) is counted but not listed.</p></div>
       <div class="card"><h3>Forecast vs observed icing (pilot reports)</h3><div id="tblVerif"></div>
         <p class="note">All pilot reports in the period; aircraft filters don't apply. <b>PODy</b>: share of icing reports (light or worse) inside a valid
         advisory at their level. <b>PODn</b>: share of no-icing reports outside every advisory. <b>TSS</b> = PODy + PODn − 1.
@@ -235,7 +233,7 @@ h3.sect { font-size: 17px; margin: 22px 0 10px; }
         <select id="dim">
           <option value="manufacturer">Manufacturer</option><option value="type">Aircraft type</option>
           <option value="country">Registration country</option><option value="operator">Operator</option>
-          <option value="label">Aircraft</option><option value="airport">Airport (takeoffs/landings only)</option>
+          <option value="airport">Airport (takeoffs/landings only)</option>
         </select>
       </div>
       <div class="card"><div id="tblBreak"></div></div>
@@ -276,6 +274,8 @@ h3.sect { font-size: 17px; margin: 22px 0 10px; }
   <a href="https://aviationweather.gov/data/api/">NOAA Aviation Weather Center</a> METARs, SIGMETs and PIREPs,
   <a href="https://open-meteo.com">Open-Meteo</a> model data, <a href="https://ourairports.com/data/">OurAirports</a>.
   Estimates from sampled positions; not for operational use.
+  This public page shows daily summaries by airport, aircraft type, manufacturer, registration country and operator;
+  individual aircraft are listed only for strong crosswinds and icing encounters.
 </footer>
 
 <script>
@@ -288,11 +288,20 @@ const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
 
 const S = {
-  index: null, days: [], dayCache: new Map(), aircraft: new Map(), airports: {},
+  index: null, days: [], dayCache: new Map(), types: [], airports: {},
   grain: "day", tab: "time", chips: {},
 };
 
 // ------------------------------------------------------------ data
+// Each day file holds summaries (export_site.py), not one row per flight:
+//   ev     takeoffs/landings per (event, airport, man, type, country, operator, runway conf):
+//          n events, nw with a crosswind, sx/mx crosswind sum/max, h = [knots, count, ...] histogram,
+//          nr/sp/mp/n50 = count/sum/max of % of the type's maximum demonstrated, count >= 50 %
+//   top    notable events (crosswind >= 15 kt or >= 50 % of reference), one row each
+//   ice    icing flights per (man, type, country, operator, encounter, severity)
+//   icetop icing encounters, one row each (most severe first)
+//   pairs  takeoff -> landing flights per route and aircraft dims; d = durations (min)
+//   fl     tracked flights (first to last sighting) per aircraft dims: n, sd = summed minutes
 const toObjects = ({cols, rows}) => rows.map((r) => Object.fromEntries(cols.map((c, i) => [c, r[i]])));
 
 async function getJSON(url) {
@@ -301,20 +310,21 @@ async function getJSON(url) {
   return r.json();
 }
 
+const TABLES = ["ev", "top", "ice", "icetop", "pairs", "fl", "verif"];
 async function loadDays(days) {
   const missing = days.filter((d) => !S.dayCache.has(d));
   await Promise.all(missing.map(async (d) => {
     const raw = await getJSON(`data/day-${d}.json`);
-    S.dayCache.set(d, Object.fromEntries(Object.entries(raw).map(([k, v]) => [k, toObjects(v)])));
+    S.dayCache.set(d, Object.fromEntries(TABLES.map((k) => [k, raw[k] ? toObjects(raw[k]).map((r) => ({...r, day: d})) : []])));
   }));
-  const pick = (k) => days.flatMap((d) => S.dayCache.get(d)[k]);
-  const verif = days.flatMap((d) => (S.dayCache.get(d).verif || []).map((r) => ({...r, day: d})));
-  return {events: pick("events"), pairs: pick("pairs"), flights: pick("flights"), icing: pick("icing"), verif};
+  return Object.fromEntries(TABLES.map((k) => [k, days.flatMap((d) => S.dayCache.get(d)[k])]));
 }
 
 // ------------------------------------------------------------ helpers
 const mean = (xs) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null);
 const max = (xs) => (xs.length ? Math.max(...xs) : null);
+const sum = (rows, fn) => rows.reduce((a, r) => a + (fn(r) || 0), 0);
+const maxOf = (rows, fn) => rows.reduce((m, r) => { const v = fn(r); return v != null && (m == null || v > m) ? v : m; }, null);
 const fmtKt = (v) => (v == null ? "–" : `${v.toFixed(1)} kt`);
 const fmtNum = (v, d = 1) => (v == null || Number.isNaN(v) ? "" : Number(v).toFixed(d).replace(/\.0+$/, ""));
 function fmtDur(min) {
@@ -322,25 +332,35 @@ function fmtDur(min) {
   const m = Math.round(min), h = Math.floor(m / 60);
   return h ? `${h} h ${String(m % 60).padStart(2, "0")} min` : `${m} min`;
 }
-const isoDay = (t) => new Date(t * 1000).toISOString().slice(0, 10);
 const fmtTime = (t) => new Date(t * 1000).toISOString().slice(0, 16).replace("T", " ");
-function bucket(t, grain) {
-  const d = new Date(t * 1000);
-  if (grain === "month") return d.toISOString().slice(0, 7);
+function bucket(day, grain) {  // day = "YYYY-MM-DD"
+  if (grain === "month") return day.slice(0, 7);
   if (grain === "week") {
+    const d = new Date(day + "T00:00:00Z");
     const back = (d.getUTCDay() + 6) % 7;  // weeks start on Monday
     return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() - back)).toISOString().slice(0, 10);
   }
-  return d.toISOString().slice(0, 10);
+  return day;
 }
 const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 const label = {takeoff: "Takeoff", landing: "Landing"};
+const apCountry = (id) => (S.airports[id] || [])[1] || UNKNOWN;
+
+// Crosswind histogram helpers (h = [knots, count, knots, count, ...], knots = whole-knot floor)
+function atLeast(h, kt) { let c = 0; for (let i = 0; i < h.length; i += 2) if (h[i] >= kt) c += h[i + 1]; return c; }
+const catOf = (kt) => (kt < 5 ? 0 : kt < 10 ? 1 : kt < 15 ? 2 : kt < 20 ? 3 : 4);
+function windStats(rows, threshold) {
+  const n = sum(rows, (r) => r.nw), s = sum(rows, (r) => r.sx);
+  return {n, avg: n ? s / n : null, max: maxOf(rows, (r) => r.mx), strong: sum(rows, (r) => atLeast(r.h, threshold))};
+}
+const refRow = (type) => (S.index.crosswind_ref || {})[type];
+const refAllowed = (type) => { const r = refRow(type); return !!r && (!$("tcdsOnly").checked || r[7] === "TCDS"); };
+
 // Crosswind compared with the type's maximum demonstrated value (same rules as panel/data.py).
 function withRef(e) {
-  const r = (S.index.crosswind_ref || {})[aircraftInfo(e.icao24).type];
-  if (!r || e.xw == null) return null;
+  const r = refRow(e.type);
+  if (!r || e.xw == null || !refAllowed(e.type)) return null;
   const [family, toKt, toGust, ldKt, ldGust, kind, conf, srcType] = r;
-  if ($("tcdsOnly").checked && srcType !== "TCDS") return null;
   const refGust = e.event === "takeoff" ? toGust : ldGust;
   const ref = (e.event === "takeoff" ? toKt : ldKt) ?? refGust;  // a gust-inclusive value also bounds the steady wind
   if (ref == null) return null;
@@ -349,10 +369,9 @@ function withRef(e) {
   const rGust = refGust != null && gustXw != null ? gustXw / refGust : -1;
   const gustWins = rGust > rSteady;
   const used = gustWins ? gustXw : e.xw;
-  return {...e, type: aircraftInfo(e.icao24).type, family, ref, refGust, used, basis: gustWins ? "gust" : "steady",
-          pct: Math.round(1000 * Math.max(rSteady, rGust)) / 10, kind, conf, srcType};
+  return {...e, family, ref, refGust, used, basis: gustWins ? "gust" : "steady",
+          pct: Math.round(1000 * Math.max(rSteady, rGust)) / 10, kind, refConf: conf, srcType};
 }
-function aircraftInfo(icao) { return S.aircraft.get(icao) || {icao24: icao, reg: null, manufacturer: UNKNOWN, type: UNKNOWN, model: null, operator: null, country: UNKNOWN, label: `? · ? · ${icao}`}; }
 function groupBy(rows, keyFn) {
   const m = new Map();
   for (const r of rows) { const k = keyFn(r); if (!m.has(k)) m.set(k, []); m.get(k).push(r); }
@@ -392,27 +411,19 @@ class ChipSelect {
 const uniqSorted = (xs) => [...new Set(xs)].sort((a, b) => String(a).localeCompare(String(b)));
 const asOpts = (xs) => xs.map((x) => ({value: x, label: x}));
 
-function aircraftPool(skip) {
-  let pool = [...S.aircraft.values()];
-  const c = S.chips;
-  if (skip !== "manufacturer" && c.manufacturer.selected.length) pool = pool.filter((a) => c.manufacturer.selected.includes(a.manufacturer));
-  if (skip !== "type" && c.type.selected.length) pool = pool.filter((a) => c.type.selected.includes(a.type));
-  if (skip !== "country" && c.country.selected.length) pool = pool.filter((a) => c.country.selected.includes(a.country));
-  return pool;
-}
-
 function buildFilters() {
   const root = $("chipfields");
-  S.chips.manufacturer = new ChipSelect(root, {id: "f-man", title: "Manufacturer", options: () => asOpts(uniqSorted([...S.aircraft.values()].map((a) => a.manufacturer)))});
-  S.chips.type = new ChipSelect(root, {id: "f-type", title: "Aircraft type (ICAO code)", options: () => asOpts(uniqSorted(aircraftPool("type").map((a) => a.type)))});
-  S.chips.country = new ChipSelect(root, {id: "f-reg", title: "Registration country", options: () => asOpts(uniqSorted([...S.aircraft.values()].map((a) => a.country)))});
+  S.chips.manufacturer = new ChipSelect(root, {id: "f-man", title: "Manufacturer", options: () => asOpts(uniqSorted(S.types.map((t) => t.man)))});
+  S.chips.type = new ChipSelect(root, {id: "f-type", title: "Aircraft type (ICAO code)", options: () => {
+    const man = S.chips.manufacturer.selected;
+    return asOpts(uniqSorted(S.types.filter((t) => !man.length || man.includes(t.man)).map((t) => t.type)));
+  }});
+  S.chips.country = new ChipSelect(root, {id: "f-reg", title: "Registration country", options: () => asOpts(S.index.reg_countries || [])});
   const airportCountries = () => asOpts(uniqSorted(Object.values(S.airports).map((a) => a[1]).filter(Boolean)));
   S.chips.toC = new ChipSelect(root, {id: "f-toc", title: "Takeoff airport country", options: airportCountries,
-    hint: "Keeps takeoffs from these countries; landings, icing and flights are limited to the aircraft that took off there."});
+    hint: "Keeps takeoffs from airports in these countries, and flights (takeoff → landing) starting there."});
   S.chips.ldC = new ChipSelect(root, {id: "f-ldc", title: "Landing airport country", options: airportCountries,
-    hint: "Keeps landings in these countries. With a takeoff country too, flights must go from one to the other."});
-  S.chips.aircraft = new ChipSelect(root, {id: "f-ac", title: "Specific aircraft", hint: "Registration · type · ICAO24 address.",
-    options: () => aircraftPool().map((a) => ({value: a.icao24, label: a.label})).sort((x, y) => x.label.localeCompare(y.label))});
+    hint: "Keeps landings in these countries, and flights ending there. Icing isn't tied to an airport, so these two filters don't apply to it."});
 }
 
 function currentFilters() {
@@ -420,43 +431,23 @@ function currentFilters() {
   return {
     from: $("from").value, to: $("to").value,
     manufacturer: c.manufacturer.selected, type: c.type.selected, country: c.country.selected,
-    toC: c.toC.selected, ldC: c.ldC.selected, aircraft: c.aircraft.selected,
-    callsign: $("callsign").value.trim().toLowerCase(),
+    toC: c.toC.selected, ldC: c.ldC.selected,
     conf: $("conf").value, threshold: +$("threshold").value,
   };
 }
 
-function allowedSet(f) {
-  if (!(f.manufacturer.length || f.type.length || f.country.length || f.aircraft.length)) return null;
-  return new Set([...S.aircraft.values()].filter((a) =>
-    (!f.manufacturer.length || f.manufacturer.includes(a.manufacturer)) &&
-    (!f.type.length || f.type.includes(a.type)) &&
-    (!f.country.length || f.country.includes(a.country)) &&
-    (!f.aircraft.length || f.aircraft.includes(a.icao24))).map((a) => a.icao24));
-}
-
-function applyRows(rows, f, allowed) {
-  return rows.filter((r) =>
-    (!allowed || allowed.has(r.icao24)) &&
-    (!f.callsign || (r.callsign || "").toLowerCase().includes(f.callsign)));
-}
-
-// Takeoff/landing airport-country filters (same rules as panel/data.py):
-// each side filters its own event type; with only one side set, the other
-// event type is limited to the same aircraft. Flights must match both sides.
-function applyAirportCountries(f, events, pairs, flights, icing) {
-  if (!f.toC.length && !f.ldC.length) return {events, pairs, flights, icing};
-  let to = events.filter((e) => e.event === "takeoff"), ld = events.filter((e) => e.event === "landing");
-  if (f.toC.length) to = to.filter((e) => f.toC.includes(e.airport_country));
-  if (f.ldC.length) ld = ld.filter((e) => f.ldC.includes(e.airport_country));
-  if (f.toC.length && !f.ldC.length) { const ids = new Set(to.map((e) => e.icao24)); ld = ld.filter((e) => ids.has(e.icao24)); }
-  if (f.ldC.length && !f.toC.length) { const ids = new Set(ld.map((e) => e.icao24)); to = to.filter((e) => ids.has(e.icao24)); }
-  if (f.toC.length) pairs = pairs.filter((p) => f.toC.includes(p.from_country));
-  if (f.ldC.length) pairs = pairs.filter((p) => f.ldC.includes(p.to_country));
-  events = [...to, ...ld].sort((a, b) => a.t - b.t);
-  const ids = new Set([...events, ...pairs].map((r) => r.icao24));
-  return {events, pairs, flights: flights.filter((r) => ids.has(r.icao24)), icing: icing.filter((r) => ids.has(r.icao24))};
-}
+// Aircraft filters (manufacturer, type, registration country) apply to every table.
+const dimOk = (f) => (r) =>
+  (!f.manufacturer.length || f.manufacturer.includes(r.man)) &&
+  (!f.type.length || f.type.includes(r.type)) &&
+  (!f.country.length || f.country.includes(r.country));
+// Airport-country filters: each side filters its own event type; flights must match both sides.
+const eventAirportOk = (f) => (r) => {
+  const sel = r.event === "takeoff" ? f.toC : f.ldC;
+  return !sel.length || sel.includes(apCountry(r.airport));
+};
+const pairAirportOk = (f) => (p) =>
+  (!f.toC.length || f.toC.includes(apCountry(p.from))) && (!f.ldC.length || f.ldC.includes(apCountry(p.to)));
 
 // ------------------------------------------------------------ charts
 function baseConfig() {
@@ -527,65 +518,66 @@ async function update() {
   const all = await loadDays(days);
   if (ticket !== updating) return;
 
-  const allowed = allowedSet(f);
-  const {events, pairs, flights, icing} = applyAirportCountries(f,
-    applyRows(all.events, f, allowed), applyRows(all.pairs, f, allowed),
-    applyRows(all.flights, f, allowed), applyRows(all.icing, f, allowed));
+  const ok = dimOk(f), evOk = eventAirportOk(f), prOk = pairAirportOk(f);
+  const events = all.ev.filter((r) => ok(r) && evOk(r));
+  const top = all.top.filter((r) => ok(r) && evOk(r));
+  const pairs = all.pairs.filter((r) => ok(r) && prOk(r));
+  const ice = all.ice.filter(ok), icetop = all.icetop.filter(ok), fl = all.fl.filter(ok);
   const okConf = CONF.slice(CONF.indexOf(f.conf));
-  const wind = events.filter((e) => e.xw != null && okConf.includes(e.conf));
-  const takeoffs = events.filter((e) => e.event === "takeoff"), landings = events.filter((e) => e.event === "landing");
-  const windTo = wind.filter((e) => e.event === "takeoff").map((e) => e.xw);
-  const windLdg = wind.filter((e) => e.event === "landing").map((e) => e.xw);
-  const encounters = icing.filter((r) => r.enc);
-  const strongTo = windTo.filter((x) => x >= f.threshold).length, strongLdg = windLdg.filter((x) => x >= f.threshold).length;
-  const ctx = {f, events, pairs, flights, icing, wind, encounters};
+  const wind = events.filter((r) => r.nw > 0 && okConf.includes(r.conf));
+  const windTop = top.filter((r) => r.xw != null && okConf.includes(r.conf));
+  const encounters = ice.filter((r) => r.enc);
+  const nTo = sum(events, (r) => (r.event === "takeoff" ? r.n : 0)), nLd = sum(events, (r) => (r.event === "landing" ? r.n : 0));
+  const wTo = windStats(wind.filter((r) => r.event === "takeoff"), f.threshold);
+  const wLd = windStats(wind.filter((r) => r.event === "landing"), f.threshold);
+  const nEnc = sum(encounters, (r) => r.n), nModel = sum(ice, (r) => (r.enc ? 0 : r.n));
+  const nPairs = sum(pairs, (r) => r.n), durPairs = nPairs ? sum(pairs, (r) => r.d.reduce((a, b) => a + b, 0)) / nPairs : null;
+  const nFl = sum(fl, (r) => r.n), durFl = nFl ? sum(fl, (r) => r.sd) / nFl : null;
+  const ctx = {f, events, top, pairs, ice, icetop, fl, wind, windTop, encounters, nFl, durFl};
 
   // scope line
   const scope = [`${f.from} → ${f.to} (UTC)`];
   for (const [name, vals] of [["manufacturer", f.manufacturer], ["type", f.type], ["reg. country", f.country], ["takeoff country", f.toC], ["landing country", f.ldC]]) {
     if (vals.length) scope.push(`${name}: ${vals.join(", ")}`);
   }
-  if (f.aircraft.length) scope.push(`aircraft: ${f.aircraft.map((i) => aircraftInfo(i).label).join(", ")}`);
-  if (f.callsign) scope.push(`callsign ~ ${f.callsign.toUpperCase()}`);
   $("scope").textContent = scope.join(" · ");
 
   // KPIs
   const share = (n, total) => (total ? `${n} (${Math.round((100 * n) / total)}%)` : `${n}`);
-  const durPairs = mean(pairs.map((p) => p.dur));
   const kpis = [
-    ["Takeoffs", takeoffs.length.toLocaleString(), ""],
-    ["Landings", landings.length.toLocaleString(), ""],
-    pairs.length ? ["Avg flight duration", fmtDur(durPairs), pairs.length < 10
-                     ? `⚠ only ${pairs.length} flight(s) with takeoff and landing seen`
-                     : `takeoff → landing, ${pairs.length} flights`]
-                 : ["Avg flight duration (tracked)", fmtDur(mean(flights.map((r) => r.dur))), "first to last sighting"],
-    ["Flights with icing encounters", encounters.length.toLocaleString(), "airborne flights, takeoff/landing not needed"],
-    ["Avg crosswind at takeoff", fmtKt(mean(windTo)), `${windTo.length} rated takeoff(s)`],
-    ["Avg crosswind at landing", fmtKt(mean(windLdg)), `${windLdg.length} rated landing(s)`],
-    [`Takeoffs with ≥ ${f.threshold} kt crosswind`, share(strongTo, windTo.length), `max ${fmtKt(max(windTo))}`],
-    [`Landings with ≥ ${f.threshold} kt crosswind`, share(strongLdg, windLdg.length), `max ${fmtKt(max(windLdg))}`],
+    ["Takeoffs", nTo.toLocaleString(), ""],
+    ["Landings", nLd.toLocaleString(), ""],
+    nPairs ? ["Avg flight duration", fmtDur(durPairs), nPairs < 10
+               ? `⚠ only ${nPairs} flight(s) with takeoff and landing seen`
+               : `takeoff → landing, ${nPairs.toLocaleString()} flights`]
+           : ["Avg flight duration (tracked)", fmtDur(durFl), "first to last sighting"],
+    ["Flights with icing encounters", nEnc.toLocaleString(), "airborne flights, takeoff/landing not needed"],
+    ["Avg crosswind at takeoff", fmtKt(wTo.avg), `${wTo.n.toLocaleString()} rated takeoff(s)`],
+    ["Avg crosswind at landing", fmtKt(wLd.avg), `${wLd.n.toLocaleString()} rated landing(s)`],
+    [`Takeoffs with ≥ ${f.threshold} kt crosswind`, share(wTo.strong, wTo.n), `max ${fmtKt(wTo.max)}`],
+    [`Landings with ≥ ${f.threshold} kt crosswind`, share(wLd.strong, wLd.n), `max ${fmtKt(wLd.max)}`],
   ];
   $("kpis").innerHTML = kpis.map(([k, v, s]) => `<div class="kpi"><div class="k">${esc(k)}</div><div class="v">${esc(v)}</div><div class="s">${esc(s)}</div></div>`).join("");
   $("kpinote").textContent = `Crosswind averages use runway confidence ≥ ${f.conf} and a METAR. ` +
-    `Model-only icing potential: ${icing.length - encounters.length} flight(s). ` +
-    `Tracked flights: ${flights.length.toLocaleString()} (avg ${fmtDur(mean(flights.map((r) => r.dur)))} first-to-last sighting).`;
+    `Model-only icing potential: ${nModel.toLocaleString()} flight(s). ` +
+    `Tracked flights: ${nFl.toLocaleString()} (avg ${fmtDur(durFl)} first-to-last sighting).`;
   // Everything rendered below is also recorded here for the PDF report.
   S.report = {f: {...f}, grain: S.grain, scope: $("scope").textContent, kpis, note: $("kpinote").textContent,
-              charts: {}, tables: {}, iceKpis: [], durNote: "", showModel: $("showModel").checked,
+              charts: {}, tables: {}, iceKpis: [], durNote: "", showModel: false,
               dimLabel: $("dim").selectedOptions[0].textContent};
 
   renderTime(ctx); renderWind(ctx); renderIce(ctx); renderVerif(all.verif); renderDur(ctx); renderBreak(ctx);
   await renderHistory();
 }
 
-function renderTime({f, events, wind, encounters, icing}) {
+function renderTime({events, wind, encounters}) {
   const grainName = {day: "day", week: "week", month: "month"}[S.grain];
   $("countsTitle").textContent = `Takeoffs and landings per ${grainName}`;
-  const periods = uniqSorted([...events, ...icing].map((r) => bucket(r.t, S.grain)));
+  const periods = uniqSorted([...events, ...encounters].map((r) => bucket(r.day, S.grain)));
   if (!periods.length) { ["chartCounts", "chartWind", "chartIce"].forEach((c) => emptyChart(c, "No data for these filters.")); return; }
   const counts = [];
-  const byKey = groupBy(events, (e) => `${bucket(e.t, S.grain)}|${e.event}`);
-  for (const p of periods) for (const k of ["takeoff", "landing"]) counts.push({Period: p, Event: label[k], Count: (byKey.get(`${p}|${k}`) || []).length});
+  const byKey = groupBy(events, (e) => `${bucket(e.day, S.grain)}|${e.event}`);
+  for (const p of periods) for (const k of ["takeoff", "landing"]) counts.push({Period: p, Event: label[k], Count: sum(byKey.get(`${p}|${k}`) || [], (r) => r.n)});
   draw("chartCounts", {
     data: {values: counts}, height: 260, mark: bar(),
     encoding: {
@@ -593,14 +585,14 @@ function renderTime({f, events, wind, encounters, icing}) {
       xOffset: {field: "Event", sort: ["Takeoff", "Landing"]},
       y: {field: "Count", type: "quantitative", title: "Events"},
       color: {field: "Event", type: "nominal", scale: eventScale(), sort: ["Takeoff", "Landing"]},
-      tooltip: [{field: "Period"}, {field: "Event"}, {field: "Count", type: "quantitative"}],
+      tooltip: [{field: "Period"}, {field: "Event"}, {field: "Count", type: "quantitative", format: ","}],
     },
   }, periods.length, 200);
 
   const avg = [];
-  for (const [k, rows] of groupBy(wind, (e) => `${bucket(e.t, S.grain)}|${e.event}`)) {
-    const [p, ev] = k.split("|"); const xs = rows.map((r) => r.xw);
-    avg.push({Period: p, Event: label[ev], Avg: +mean(xs).toFixed(2), Max: max(xs), Events: xs.length});
+  for (const [k, rows] of groupBy(wind, (e) => `${bucket(e.day, S.grain)}|${e.event}`)) {
+    const [p, ev] = k.split("|"); const n = sum(rows, (r) => r.nw);
+    avg.push({Period: p, Event: label[ev], Avg: +(sum(rows, (r) => r.sx) / n).toFixed(2), Max: maxOf(rows, (r) => r.mx), Events: n});
   }
   if (!avg.length) emptyChart("chartWind", "No events with a confident runway and a METAR.");
   else draw("chartWind", {
@@ -609,32 +601,34 @@ function renderTime({f, events, wind, encounters, icing}) {
       x: {field: "Period", type: "ordinal", title: null, axis: {labelAngle: 0}},
       y: {field: "Avg", type: "quantitative", title: "Avg crosswind (kt)"},
       color: {field: "Event", type: "nominal", scale: eventScale(), sort: ["Takeoff", "Landing"]},
-      tooltip: [{field: "Period"}, {field: "Event"}, {field: "Avg", title: "Avg kt", format: ".1f"}, {field: "Max", title: "Max kt", format: ".1f"}, {field: "Events"}],
+      tooltip: [{field: "Period"}, {field: "Event"}, {field: "Avg", title: "Avg kt", format: ".1f"}, {field: "Max", title: "Max kt", format: ".1f"}, {field: "Events", format: ","}],
     },
     layer: [{mark: {type: "line", strokeWidth: 2}}, {mark: {type: "point", filled: true, size: 64}}],
   });
 
-  const per = [...groupBy(encounters, (r) => bucket(r.t, S.grain))].map(([p, rows]) => ({Period: p, Flights: rows.length})).sort((a, b) => a.Period.localeCompare(b.Period));
+  const per = [...groupBy(encounters, (r) => bucket(r.day, S.grain))].map(([p, rows]) => ({Period: p, Flights: sum(rows, (r) => r.n)})).sort((a, b) => a.Period.localeCompare(b.Period));
   if (!per.length) emptyChart("chartIce", "No icing encounters for these filters.");
   else draw("chartIce", {
     data: {values: per}, height: 220, mark: bar({color: css("--icing")}),
     encoding: {
       x: {field: "Period", type: "ordinal", title: null, axis: {labelAngle: 0}, scale: {paddingInner: 0.3}},
       y: {field: "Flights", type: "quantitative", title: "Flights"},
-      tooltip: [{field: "Period"}, {field: "Flights"}],
+      tooltip: [{field: "Period"}, {field: "Flights", format: ","}],
     },
   }, per.length, 120);
 }
 
-function renderWind({f, wind}) {
+function renderWind({wind, windTop}) {
   if (!wind.length) {
     emptyChart("chartDist", "No takeoffs/landings with a confidently identified runway and a METAR.");
-    table("tblAirports", [], []); table("tblStrong", [], []); return;
+    table("tblAirports", [], []); table("tblStrong", [], []); renderRef([], []); return;
   }
   const dist = [];
   for (const ev of ["takeoff", "landing"]) {
-    const rows = wind.filter((e) => e.event === ev);
-    for (const [cat, rs] of groupBy(rows, (e) => e.cat)) dist.push({Event: label[ev], Crosswind: cat, Events: rs.length, Share: rs.length / rows.length});
+    const counts = [0, 0, 0, 0, 0];
+    for (const r of wind) if (r.event === ev) for (let i = 0; i < r.h.length; i += 2) counts[catOf(r.h[i])] += r.h[i + 1];
+    const total = counts.reduce((a, b) => a + b, 0);
+    counts.forEach((n, i) => { if (n) dist.push({Event: label[ev], Crosswind: CATS[i], Events: n, Share: n / total}); });
   }
   const cats = CATS.filter((c) => dist.some((d) => d.Crosswind === c));
   draw("chartDist", {
@@ -644,14 +638,14 @@ function renderWind({f, wind}) {
       xOffset: {field: "Event", sort: ["Takeoff", "Landing"]},
       y: {field: "Share", type: "quantitative", title: "Share of events", axis: {format: "%"}},
       color: {field: "Event", type: "nominal", scale: eventScale(), sort: ["Takeoff", "Landing"]},
-      tooltip: [{field: "Event"}, {field: "Crosswind"}, {field: "Events"}, {field: "Share", format: ".0%"}],
+      tooltip: [{field: "Event"}, {field: "Crosswind"}, {field: "Events", format: ","}, {field: "Share", format: ".0%"}],
     },
   }, cats.length, 180);
 
   const ap = [...groupBy(wind, (e) => e.airport)].map(([id, rs]) => {
-    const to = rs.filter((r) => r.event === "takeoff").map((r) => r.xw), ld = rs.filter((r) => r.event === "landing").map((r) => r.xw);
-    return {airport: id, name: (S.airports[id] || [])[0], country: (S.airports[id] || [])[1], to: to.length, ld: ld.length,
-            avgTo: mean(to), avgLd: mean(ld), maxTo: max(to), maxLd: max(ld)};
+    const to = windStats(rs.filter((r) => r.event === "takeoff"), 0), ld = windStats(rs.filter((r) => r.event === "landing"), 0);
+    return {airport: id, name: (S.airports[id] || [])[0], country: (S.airports[id] || [])[1], to: to.n, ld: ld.n,
+            avgTo: to.avg, avgLd: ld.avg, maxTo: to.max, maxLd: ld.max};
   }).sort((a, b) => b.to + b.ld - a.to - a.ld);
   const n1 = (v) => fmtNum(v, 1);
   table("tblAirports", [
@@ -661,10 +655,7 @@ function renderWind({f, wind}) {
     {key: "maxTo", label: "Max TO (kt)", num: true, fmt: n1}, {key: "maxLd", label: "Max LDG (kt)", num: true, fmt: n1},
   ], ap);
 
-  const strong = [...wind].sort((a, b) => b.xw - a.xw).slice(0, 200).map((e) => {
-    const a = aircraftInfo(e.icao24);
-    return {...e, time: fmtTime(e.t), ev: label[e.event], reg: a.reg, type: a.type};
-  });
+  const strong = [...windTop].sort((a, b) => b.xw - a.xw).slice(0, 200).map((e) => ({...e, time: fmtTime(e.t), ev: label[e.event]}));
   table("tblStrong", [
     {key: "time", label: "Time (UTC)"}, {key: "ev", label: "Event"}, {key: "callsign", label: "Callsign"},
     {key: "reg", label: "Reg."}, {key: "type", label: "Type"}, {key: "airport", label: "Airport"}, {key: "runway", label: "Runway"},
@@ -673,11 +664,11 @@ function renderWind({f, wind}) {
     {key: "gxw", label: "Gust xwind kt", num: true, fmt: n1}, {key: "hw", label: "Headwind kt", num: true, fmt: n1},
     {key: "conf", label: "Runway conf."}, {key: "metar", label: "METAR", wrap: true},
   ], strong);
-  renderRef(wind);
+  renderRef(wind, windTop);
 }
 
-function renderRef(wind) {
-  const rated = wind.map(withRef).filter(Boolean);
+function renderRef(wind, windTop) {
+  const rated = wind.filter((r) => r.nr > 0 && refAllowed(r.type));
   if (S.report) S.report.refKpis = [];
   if (!rated.length) {
     $("refKpis").innerHTML = "";
@@ -685,18 +676,18 @@ function renderRef(wind) {
     table("tblRef", [], []);
     return;
   }
-  const pcts = rated.map((r) => r.pct).sort((a, b) => a - b);
+  const nr = sum(rated, (r) => r.nr);
   const k = [
-    ["Events with a reference", `${rated.length}`],
-    ["Median % of reference", `${Math.round(pcts[Math.floor(pcts.length / 2)])}%`],
-    ["Highest % of reference", `${Math.round(pcts[pcts.length - 1])}%`],
-    ["Events ≥ 50% of reference", `${pcts.filter((p) => p >= 50).length}`],
+    ["Events with a reference", nr.toLocaleString()],
+    ["Average % of reference", `${Math.round(sum(rated, (r) => r.sp) / nr)}%`],
+    ["Highest % of reference", `${Math.round(maxOf(rated, (r) => r.mp))}%`],
+    ["Events ≥ 50% of reference", sum(rated, (r) => r.n50).toLocaleString()],
   ];
   if (S.report) S.report.refKpis = k;
   $("refKpis").innerHTML = k.map(([a, b]) => `<div class="kpi"><div class="k">${esc(a)}</div><div class="v">${esc(b)}</div></div>`).join("");
   const byType = [...groupBy(rated, (r) => `${r.type}|${r.event}`)].map(([key, rs]) => {
-    const [type, ev] = key.split("|");
-    return {Type: type, Family: rs[0].family, Event: label[ev], Avg: +mean(rs.map((r) => r.pct)).toFixed(1), Max: max(rs.map((r) => r.pct)), Events: rs.length};
+    const [type, ev] = key.split("|"); const n = sum(rs, (r) => r.nr);
+    return {Type: type, Family: refRow(type)[0], Event: label[ev], Avg: +(sum(rs, (r) => r.sp) / n).toFixed(1), Max: maxOf(rs, (r) => r.mp), Events: n};
   });
   const maxByType = new Map();
   byType.forEach((r) => maxByType.set(r.Type, Math.max(maxByType.get(r.Type) || 0, r.Max)));
@@ -710,10 +701,11 @@ function renderRef(wind) {
       x: {field: "Avg", type: "quantitative", title: "Average crosswind, % of maximum demonstrated", scale: {domainMin: 0}},
       color: {field: "Event", type: "nominal", scale: eventScale(), sort: ["Takeoff", "Landing"]},
       tooltip: [{field: "Type"}, {field: "Family"}, {field: "Event"}, {field: "Avg", title: "Avg %", format: ".0f"},
-                {field: "Max", title: "Max %", format: ".0f"}, {field: "Events"}],
+                {field: "Max", title: "Max %", format: ".0f"}, {field: "Events", format: ","}],
     },
   });
-  const rows = rated.sort((a, b) => b.pct - a.pct).slice(0, 200).map((r) => ({...r, time: fmtTime(r.t), ev: label[r.event], reg: aircraftInfo(r.icao24).reg}));
+  const rows = windTop.map(withRef).filter(Boolean).sort((a, b) => b.pct - a.pct).slice(0, 200)
+    .map((r) => ({...r, time: fmtTime(r.t), ev: label[r.event]}));
   const n1 = (v) => fmtNum(v, 1);
   table("tblRef", [
     {key: "time", label: "Time (UTC)"}, {key: "ev", label: "Event"}, {key: "callsign", label: "Callsign"}, {key: "reg", label: "Reg."},
@@ -722,26 +714,24 @@ function renderRef(wind) {
     {key: "used", label: "Crosswind used (kt)", num: true, fmt: n1}, {key: "basis", label: "Compared"},
     {key: "ref", label: "Ref. steady (kt)", num: true}, {key: "refGust", label: "Ref. gust (kt)", num: true},
     {key: "pct", label: "% of reference", num: true, fmt: n1}, {key: "kind", label: "Reference type"},
-    {key: "srcType", label: "Source"}, {key: "conf", label: "Ref. confidence"},
+    {key: "srcType", label: "Source"}, {key: "refConf", label: "Ref. confidence"},
   ], rows);
 }
 
-function renderIce({icing, encounters}) {
+function renderIce({ice, icetop, encounters}) {
   const k = [
-    ["Encounters (reports/advisories)", encounters.length],
-    ["Near an icing pilot report", icing.filter((r) => r.n_pireps > 0).length],
-    ["Likely filed the report", icing.filter((r) => r.reporter).length],
-    ["Model potential only", icing.length - encounters.length],
+    ["Encounters (reports/advisories)", sum(encounters, (r) => r.n).toLocaleString()],
+    ["Near an icing pilot report", sum(ice, (r) => r.np).toLocaleString()],
+    ["Likely filed the report", sum(ice, (r) => r.nrep).toLocaleString()],
+    ["Model potential only", sum(ice, (r) => (r.enc ? 0 : r.n)).toLocaleString()],
   ];
   if (S.report) S.report.iceKpis = k;
   $("iceKpis").innerHTML = k.map(([a, b]) => `<div class="kpi"><div class="k">${esc(a)}</div><div class="v">${esc(b)}</div></div>`).join("");
-  const rows = ($("showModel").checked ? icing : encounters).map((r) => {
-    const a = aircraftInfo(r.icao24);
-    return {...r, time: fmtTime(r.t), reg: a.reg, manufacturer: a.manufacturer, type: a.type, operator: a.operator, sevl: SEV[r.sev] ?? r.sev};
-  }).sort((a, b) => b.sev - a.sev || b.n_pireps - a.n_pireps);
+  const rows = icetop.map((r) => ({...r, time: fmtTime(r.t), sevl: SEV[r.sev] ?? r.sev}))
+    .sort((a, b) => b.sev - a.sev || b.n_pireps - a.n_pireps);
   table("tblIce", [
     {key: "time", label: "First exposure (UTC)"}, {key: "callsign", label: "Callsign"}, {key: "reg", label: "Reg."},
-    {key: "manufacturer", label: "Manufacturer"}, {key: "type", label: "Type"}, {key: "operator", label: "Operator"},
+    {key: "man", label: "Manufacturer"}, {key: "type", label: "Type"}, {key: "operator", label: "Operator"},
     {key: "sevl", label: "Severity"}, {key: "sources", label: "Evidence"},
     {key: "n_areas", label: "Icing areas", num: true}, {key: "n_pireps", label: "Icing PIREPs nearby", num: true},
     {key: "reporter", label: "Likely reporter", fmt: (v) => (v ? "yes" : "")},
@@ -847,9 +837,10 @@ async function renderHistory() {
   if (S.report) S.report.histLabel = `${lead} h lead, ${season === "jfm" ? "January–March" : "all year"}`;
 }
 
-function renderDur({pairs, flights}) {
-  const tracked = `Tracked flights (first to last sighting, includes partial coverage): ${flights.length.toLocaleString()}, average ${fmtDur(mean(flights.map((r) => r.dur)))}.`;
-  if (!pairs.length) {
+function renderDur({pairs, nFl, durFl}) {
+  const tracked = `Tracked flights (first to last sighting, includes partial coverage): ${nFl.toLocaleString()}, average ${fmtDur(durFl)}.`;
+  const durations = pairs.flatMap((p) => p.d);
+  if (!durations.length) {
     emptyChart("chartDur", "No flight had both its takeoff and landing observed for these filters.");
     table("tblRoutes", [], []);
     $("durNote").textContent = tracked;
@@ -857,34 +848,45 @@ function renderDur({pairs, flights}) {
     return;
   }
   draw("chartDur", {
-    data: {values: pairs.map((p) => ({Minutes: p.dur}))}, height: 240, mark: bar({color: css("--takeoff")}),
+    data: {values: durations.map((m) => ({Minutes: m}))}, height: 240, mark: bar({color: css("--takeoff")}),
     encoding: {
       x: {field: "Minutes", type: "quantitative", bin: {maxbins: 30}, title: "Minutes"},
       y: {aggregate: "count", type: "quantitative", title: "Flights"},
       tooltip: [{field: "Minutes", bin: {maxbins: 30}, title: "Minutes"}, {aggregate: "count", title: "Flights"}],
     },
   });
-  const routes = [...groupBy(pairs, (p) => `${p.from}→${p.to}`)].map(([, rs]) => ({from: rs[0].from, to: rs[0].to, n: rs.length, avg: mean(rs.map((r) => r.dur))}))
-    .sort((a, b) => b.n - a.n);
+  const routes = [...groupBy(pairs, (p) => `${p.from}→${p.to}`)].map(([, rs]) => {
+    const n = sum(rs, (r) => r.n);
+    return {from: rs[0].from, to: rs[0].to, n, avg: sum(rs, (r) => r.d.reduce((a, b) => a + b, 0)) / n};
+  }).sort((a, b) => b.n - a.n);
   table("tblRoutes", [{key: "from", label: "From"}, {key: "to", label: "To"}, {key: "n", label: "Flights", num: true},
     {key: "avg", label: "Avg duration", num: true, fmt: (v) => fmtDur(v)}], routes);
-  $("durNote").textContent = `${pairs.length} flight(s) with both takeoff and landing observed. ${tracked}`;
+  $("durNote").textContent = `${durations.length.toLocaleString()} flight(s) with both takeoff and landing observed. ${tracked}`;
   if (S.report) S.report.durNote = $("durNote").textContent;
 }
 
+const DIM_FIELD = {manufacturer: "man", type: "type", country: "country", operator: "operator", airport: "airport"};
 function renderBreak({f, events, wind, encounters, pairs}) {
   const dim = $("dim").value;
-  const key = (r) => (dim === "airport" ? r.airport : aircraftInfo(r.icao24)[dim]) || UNKNOWN;
+  const key = (r) => r[DIM_FIELD[dim]] || UNKNOWN;
   const rows = new Map();
-  const get = (k) => { if (!rows.has(k)) rows.set(k, {k, to: 0, ld: 0, xTo: [], xLd: [], strong: 0, ice: 0, durs: []}); return rows.get(k); };
-  for (const e of events) get(key(e))[e.event === "takeoff" ? "to" : "ld"]++;
-  for (const e of wind) { const r = get(key(e)); (e.event === "takeoff" ? r.xTo : r.xLd).push(e.xw); if (e.xw >= f.threshold) r.strong++; }
-  if (dim !== "airport") {
-    for (const r of encounters) get(key(r)).ice++;
-    for (const p of pairs) get(key(p)).durs.push(p.dur);
+  const get = (k) => {
+    if (!rows.has(k)) rows.set(k, {k, to: 0, ld: 0, nTo: 0, sTo: 0, nLd: 0, sLd: 0, strong: 0, ice: 0, flights: 0, sDur: 0});
+    return rows.get(k);
+  };
+  for (const e of events) get(key(e))[e.event === "takeoff" ? "to" : "ld"] += e.n;
+  for (const e of wind) {
+    const r = get(key(e));
+    if (e.event === "takeoff") { r.nTo += e.nw; r.sTo += e.sx; } else { r.nLd += e.nw; r.sLd += e.sx; }
+    r.strong += atLeast(e.h, f.threshold);
   }
-  const data = [...rows.values()].map((r) => ({k: r.k, to: r.to, ld: r.ld, avgTo: mean(r.xTo), avgLd: mean(r.xLd), strong: r.strong,
-    ice: r.ice, flights: r.durs.length, dur: mean(r.durs)})).sort((a, b) => b.to + b.ld - a.to - a.ld);
+  if (dim !== "airport") {
+    for (const r of encounters) get(key(r)).ice += r.n;
+    for (const p of pairs) { const r = get(key(p)); r.flights += p.n; r.sDur += p.d.reduce((a, b) => a + b, 0); }
+  }
+  const data = [...rows.values()].map((r) => ({k: r.k, to: r.to, ld: r.ld, avgTo: r.nTo ? r.sTo / r.nTo : null,
+    avgLd: r.nLd ? r.sLd / r.nLd : null, strong: r.strong, ice: r.ice, flights: r.flights,
+    dur: r.flights ? r.sDur / r.flights : null})).sort((a, b) => b.to + b.ld - a.to - a.ld);
   const n1 = (v) => fmtNum(v, 1);
   const cols = [
     {key: "k", label: $("dim").selectedOptions[0].textContent.replace(" (takeoffs/landings only)", "")},
@@ -896,7 +898,6 @@ function renderBreak({f, events, wind, encounters, pairs}) {
     {key: "dur", label: "Avg duration", num: true, fmt: (v) => (v == null ? "" : fmtDur(v))});
   table("tblBreak", cols, data);
 }
-
 
 // ------------------------------------------------------------ PDF report
 // Built from S.report (what the panel currently shows), with jsPDF loaded on
@@ -1159,11 +1160,7 @@ async function boot() {
   }
   S.days = S.index.days;
   S.airports = S.index.airports;
-  for (const a of toObjects(S.index.aircraft)) {
-    a.manufacturer = a.manufacturer || UNKNOWN; a.type = a.type || UNKNOWN; a.country = a.country || UNKNOWN;
-    a.label = `${a.reg || "?"} · ${a.type === UNKNOWN ? "?" : a.type} · ${a.icao24}`;
-    S.aircraft.set(a.icao24, a);
-  }
+  S.types = (S.index.types || []).map(([man, type]) => ({man, type}));
   const first = S.days[0], last = S.days[S.days.length - 1];
   const defaultFrom = S.days[Math.max(0, S.days.length - 7)];
   for (const id of ["from", "to"]) { $(id).min = first; $(id).max = last; }
@@ -1171,9 +1168,8 @@ async function boot() {
   $("subtitle").textContent = `${S.days.length} day(s) of data, ${first} → ${last} · updated ${S.index.generated_utc.slice(0, 16).replace("T", " ")} UTC`;
 
   buildFilters();
-  for (const id of ["from", "to", "conf", "threshold", "showModel", "dim", "tcdsOnly"]) $(id).addEventListener("change", update);
+  for (const id of ["from", "to", "conf", "threshold", "dim", "tcdsOnly"]) $(id).addEventListener("change", update);
   $("threshold").addEventListener("input", () => { $("thresholdv").textContent = $("threshold").value; });
-  let t; $("callsign").addEventListener("input", () => { clearTimeout(t); t = setTimeout(update, 250); });
   for (const id of ["histLead", "histSeason"]) {
     document.querySelectorAll(`#${id} button`).forEach((b) => b.addEventListener("click", () => {
       document.querySelectorAll(`#${id} button`).forEach((x) => x.setAttribute("aria-pressed", String(x === b)));
@@ -1193,7 +1189,7 @@ async function boot() {
   }));
   $("reset").addEventListener("click", () => {
     Object.values(S.chips).forEach((c) => { c.selected = []; });
-    $("from").value = defaultFrom; $("to").value = last; $("callsign").value = ""; $("conf").value = "medium"; $("threshold").value = 10;
+    $("from").value = defaultFrom; $("to").value = last; $("conf").value = "medium"; $("threshold").value = 10;
     update();
   });
   matchMedia("(prefers-color-scheme: dark)").addEventListener("change", update);

@@ -8,6 +8,7 @@ import numpy as np
 import pandas as pd
 
 from aircraft_tracker.config import RAW_DIR
+from aircraft_tracker.raw_store import load_day
 
 from .geometry import wrap_lon_delta
 
@@ -18,24 +19,17 @@ COLUMNS = ["icao24", "callsign", "time_position", "latitude", "longitude",
 log = logging.getLogger(__name__)
 
 
-def _read_snapshot(path) -> pd.DataFrame:
-    df = pd.read_parquet(path)
-    if "snapshot_time" not in df.columns:  # snapshots written before that column existed
-        stamp = dt.datetime.strptime(f"{path.parent.name} {path.stem.removeprefix('snapshot_')}", "%Y-%m-%d %H%M%S")
-        df["snapshot_time"] = stamp.replace(tzinfo=dt.timezone.utc).timestamp()
-    return df.reindex(columns=COLUMNS)
-
-
 def load_trajectories(day: dt.date, gap_minutes: int = 15, step_s: int = 120) -> pd.DataFrame:
     """One row per airborne position: flight_id, icao24, callsign, time
     (epoch s), lat, lon, alt_ft, interpolated. A flight is split when the
     aircraft is unseen for more than gap_minutes. If step_s > 0, positions
     are linearly interpolated every step_s seconds between consecutive
     reports less than gap_minutes apart."""
-    files = sorted((RAW_DIR / day.isoformat()).glob("snapshot_*.parquet"))
-    if not files:
-        raise FileNotFoundError(f"No raw snapshots in {RAW_DIR / day.isoformat()} (run main.py with --raw-every 1)")
-    df = pd.concat([_read_snapshot(f) for f in files], ignore_index=True)
+    df = load_day(day)
+    if df.empty:
+        raise FileNotFoundError(f"No raw snapshots for {day} in {RAW_DIR} (run main.py with --raw-every 1)")
+    n_snapshots = df["snapshot_time"].nunique()
+    df = df.reindex(columns=COLUMNS)
 
     df["time"] = df["time_position"].fillna(df["snapshot_time"]).astype(float)
     df["alt_m"] = df["baro_altitude"].fillna(df["geo_altitude"])
@@ -65,7 +59,7 @@ def load_trajectories(day: dt.date, gap_minutes: int = 15, step_s: int = 120) ->
     traj = traj.sort_values("time", kind="stable").reset_index(drop=True)
     log.info(
         "Loaded %d snapshot(s): %d flight(s), %d reported + %d interpolated position(s)",
-        len(files), traj["flight_id"].nunique(), (~traj["interpolated"]).sum(), traj["interpolated"].sum(),
+        n_snapshots, traj["flight_id"].nunique(), (~traj["interpolated"]).sum(), traj["interpolated"].sum(),
     )
     return traj
 
