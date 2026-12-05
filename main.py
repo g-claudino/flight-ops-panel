@@ -155,7 +155,11 @@ def main() -> None:
             if args.duration and time.time() - start_time >= args.duration:
                 break
 
-            time.sleep(args.interval)
+            wake = time.time() + args.interval
+            while not stop["flag"] and time.time() < wake:  # stop promptly on SIGINT/SIGTERM
+                time.sleep(min(1.0, wake - time.time()))
+            if stop["flag"]:
+                break
     finally:
         remaining = tracker.flush_all()
         if remaining:

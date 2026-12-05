@@ -8,3 +8,5 @@ __pycache__/
 .claude/scheduled_tasks.lock
 # separate repository (elisamagap/PDI_Climate_Aircraft_Performance), not part of this project
 PDI_Climate_Aircraft_Performance/
+# OpenSky API client download (contains the secret)
+credentials.json

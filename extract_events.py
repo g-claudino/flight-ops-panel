@@ -18,7 +18,7 @@ import sys
 import pandas as pd
 
 from aircraft_tracker.config import RAW_DIR
-from aircraft_tracker.storage import write_events_day
+from aircraft_tracker.storage import write_events_day, write_flights_day
 from aircraft_tracker.tracker import FlightTracker
 
 log = logging.getLogger("extract_events")
@@ -49,25 +49,31 @@ def _snapshot_files(day: dt.date) -> list:
 
 
 def extract(day: dt.date, gap_minutes: int = 15) -> dict:
-    """Rebuild the day's event files; returns {"takeoff": n, "landing": n}."""
+    """Rebuild the day's takeoff, landing and flight files; returns {"takeoff": n, "landing": n}."""
     files = _snapshot_files(day)
     if not any(p.parent.name == day.isoformat() for p in files):
         raise FileNotFoundError(f"No raw snapshots found under {RAW_DIR / day.isoformat()}")
 
     tracker = FlightTracker(gap_seconds=gap_minutes * 60)
-    events = []
+    events, flights = [], []
     for path in files:
         df = pd.read_parquet(path)
         snapshot_time = _snapshot_time(path, df)
         states = df.astype(object).where(df.notna(), None).to_dict("records")
         events.extend(tracker.process_snapshot(states, snapshot_time))
-        events.extend(tracker.sweep_stale(snapshot_time)[1])
-    events.extend(tracker.sweep_stale(float("inf"))[1])  # close whatever is left
+        finished, landings = tracker.sweep_stale(snapshot_time)
+        events.extend(landings)
+        flights.extend(finished)
+    finished, landings = tracker.sweep_stale(float("inf"))  # close whatever is left
+    events.extend(landings)
+    flights.extend(finished)
 
     events = [e for e in events if e.date() == day.isoformat()]
     paths = write_events_day(day.isoformat(), events)
+    flights_path = write_flights_day(day.isoformat(), flights)
     counts = pd.Series([f"{e.kind}/{e.detection}" for e in events]).value_counts().to_dict()
-    log.info("Replayed %d snapshot(s): %s -> %s", len(files), counts, ", ".join(map(str, paths.values())))
+    log.info("Replayed %d snapshot(s): %s -> %s, %s", len(files), counts,
+             ", ".join(map(str, paths.values())), flights_path)
     return {kind: sum(e.kind == kind for e in events) for kind in paths}
 
 

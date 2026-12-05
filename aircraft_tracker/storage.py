@@ -46,6 +46,15 @@ def append_flights(records: list[FlightRecord]) -> None:
         log.info("Appended %d flight(s) to %s", len(df), out_path)
 
 
+def write_flights_day(day: str, records: list[FlightRecord]) -> Path:
+    """Overwrite one day's flight file (used when rebuilding from raw, which
+    also merges flights that a tracker restart split in two)."""
+    FLIGHTS_DIR.mkdir(parents=True, exist_ok=True)
+    path = FLIGHTS_DIR / f"flights_{day}.csv"
+    pd.DataFrame([r.as_row() for r in records if r.date() == day]).to_csv(path, index=False)
+    return path
+
+
 EVENT_DIRS = {"takeoff": TAKEOFFS_DIR, "landing": LANDINGS_DIR}
 
 

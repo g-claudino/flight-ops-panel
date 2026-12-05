@@ -1,0 +1,11 @@
+[Unit]
+Description=flight-ops-panel nightly analysis and site update
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/data_hd/Data_Science/Aircraft
+ExecStart=/data_hd/Data_Science/Aircraft/ops/nightly.sh
+TimeoutStartSec=4h
+Nice=10

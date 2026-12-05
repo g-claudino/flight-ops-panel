@@ -1,0 +1,17 @@
+[Unit]
+Description=OpenSky flight tracker (flight-ops-panel main.py)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/data_hd/Data_Science/Aircraft
+# Global, authenticated: 4 credits/poll; 100 s = 3456 of 4000 credits/day
+ExecStart=/data_hd/Data_Science/Aircraft/.venv/bin/python main.py --interval 100
+Restart=always
+RestartSec=60
+KillSignal=SIGINT
+TimeoutStopSec=60
+
+[Install]
+WantedBy=default.target

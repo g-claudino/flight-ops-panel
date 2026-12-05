@@ -348,6 +348,29 @@ git add docs && git commit -m "Update site data" && git push
 Everything in `docs/data/` is public: callsigns, ICAO24 addresses,
 crosswind and icing results. Raw data in `data/` is never committed.
 
+### Running it unattended (systemd user units)
+
+`ops/` holds two user-level systemd units:
+
+- `flight-tracker.service`: runs `main.py --interval 100` around the clock
+  (global, authenticated: 3,456 of the 4,000 daily credits) and restarts it
+  if it stops.
+- `flight-nightly.timer`: at 00:45 UTC it runs `ops/nightly.sh`. That
+  rebuilds yesterday from the raw snapshots (events and flights), runs
+  crosswind, icing and verification, refreshes this month of the icing
+  history, exports the last 90 days to `docs/data/` and pushes `docs/`.
+
+```bash
+cp ops/*.service ops/*.timer ~/.config/systemd/user/ && systemctl --user daemon-reload
+systemctl --user enable --now flight-tracker.service flight-nightly.timer
+journalctl --user -u flight-tracker -f          # live tracker log
+journalctl --user -u flight-nightly -n 100      # last nightly run
+```
+
+User units stop when you log out. To keep them running without a login
+session, enable lingering with `loginctl enable-linger $USER`. Global
+polling stores about 300 MB of raw snapshots a day.
+
 ---
 
 ## 3. Accident reports (BEA)

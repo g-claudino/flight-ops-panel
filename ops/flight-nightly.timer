@@ -1,0 +1,10 @@
+[Unit]
+Description=Run the flight-ops-panel nightly job after midnight UTC
+
+[Timer]
+OnCalendar=*-*-* 00:45:00 UTC
+Persistent=true
+RandomizedDelaySec=5min
+
+[Install]
+WantedBy=timers.target
