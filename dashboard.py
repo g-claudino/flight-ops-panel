@@ -16,6 +16,7 @@ import streamlit as st
 
 from panel.data import CONFIDENCE_ORDER, UNKNOWN, Filters, data_signature, load_all
 from panel.report import SECTIONS, ChartItem, ReportContent, TableItem, build_pdf
+from icing_analysis.history import GSD50_REFERENCE, HISTORY_DIR, load_history, summarize
 from icing_analysis.verification import COUNT_COLUMNS, scores as verification_scores
 
 st.set_page_config(page_title="Flight Ops Panel", page_icon="✈️", layout="wide")
@@ -36,6 +37,8 @@ DARK = _is_dark()
 # Categorical slots 1-2 (validated for CVD in both modes); icing uses slot 7.
 EVENT_COLORS = ["#3987e5", "#d95926"] if DARK else ["#2a78d6", "#eb6834"]
 ICING_COLOR = "#9085e9" if DARK else "#6250d6"
+# Categorical slots 1-3 for score series (POD, POFD, PSS) and report classes.
+SCORE_COLORS = ["#3987e5", "#d95926", "#199e70"] if DARK else ["#2a78d6", "#eb6834", "#1baf7a"]
 EVENT_SCALE = alt.Scale(domain=["Takeoff", "Landing"], range=EVENT_COLORS)
 
 
@@ -256,8 +259,8 @@ REPORT = ReportContent(
     ],
 )
 
-tab_time, tab_wind, tab_ice, tab_flights, tab_break = st.tabs(
-    ["Over time", "Crosswind", "Icing", "Flight duration", "Breakdown"]
+tab_time, tab_wind, tab_ice, tab_flights, tab_break, tab_hist = st.tabs(
+    ["Over time", "Crosswind", "Icing", "Flight duration", "Breakdown", "Icing history"]
 )
 
 # ---------------------------------------------------------------- over time
@@ -422,13 +425,14 @@ with tab_wind:
                 Event=top_ref["event"].map(EVENT_LABEL), Time=top_ref["time"].dt.strftime("%Y-%m-%d %H:%M"),
             )[[
                 "Time", "Event", "callsign", "registration", "typecode", "airport_ident", "runway", "wdir", "wspd",
-                "wgst", "xw_vs_ref_kt", "ref_kt", "pct_of_ref", "ref_kind", "ref_gust_included", "ref_source_type",
+                "wgst", "xw_vs_ref_kt", "ref_basis", "ref_kt", "ref_gust_kt", "pct_of_ref", "ref_kind", "ref_source_type",
                 "ref_confidence",
             ]].rename(columns={
                 "callsign": "Callsign", "registration": "Reg.", "typecode": "Type", "airport_ident": "Airport",
                 "runway": "Runway", "wdir": "Wind dir", "wspd": "Wind kt", "wgst": "Gust kt",
-                "xw_vs_ref_kt": "Crosswind used (kt)", "ref_kt": "Reference (kt)", "pct_of_ref": "% of reference",
-                "ref_kind": "Reference type", "ref_gust_included": "Gusts incl.", "ref_source_type": "Source",
+                "xw_vs_ref_kt": "Crosswind used (kt)", "ref_basis": "Compared", "ref_kt": "Ref. steady (kt)",
+                "ref_gust_kt": "Ref. gust (kt)", "pct_of_ref": "% of reference",
+                "ref_kind": "Reference type", "ref_source_type": "Source",
                 "ref_confidence": "Ref. confidence",
             })
             REPORT.tables["ref"] = TableItem("Highest crosswind relative to the type's maximum demonstrated", ref_table)
@@ -437,8 +441,10 @@ with tab_wind:
                 "Reference values: maximum demonstrated crosswind, dry runway, from "
                 "crosswind_analysis/max_demonstrated_crosswind.csv. **Source**: *TCDS* = read from a type "
                 "certificate data sheet (only a few types publish it there; most TCDS refer to the AFM); "
+                "*investigation report* = AFM/FCOM value quoted in an official accident/incident report; "
                 "*secondary* = AFM/FCOM/POH value as quoted elsewhere; *assumed* = copied from a sibling variant. "
-                "When the reference includes gusts, the gust crosswind is compared. Not an operating limit."
+                "Steady crosswind is compared with the steady reference and gust crosswind with the gust reference "
+                "(e.g. A320: 33 kt gusting 38 kt); the worse ratio counts. Not an operating limit."
             )
 
 # ---------------------------------------------------------------- icing
@@ -592,6 +598,97 @@ with tab_break:
     st.dataframe(breakdown, width="stretch", hide_index=True)
     if dim == "airport_ident":
         st.caption("Icing and duration are per flight, not per airport, so they're left out here.")
+
+# ---------------------------------------------------------------- icing history (G-AIRMET vs PIREPs, years)
+@st.cache_data(show_spinner="Loading icing history…")
+def get_history(signature: tuple):
+    return load_history()
+
+
+with tab_hist:
+    hist_files = [HISTORY_DIR / "gairmet_verification.parquet", HISTORY_DIR / "pirep_icing_climatology_monthly.csv"]
+    hv, hc = get_history(tuple((str(f), f.stat().st_mtime) for f in hist_files if f.exists()))
+    if hv.empty:
+        st.info("No icing history yet. Build it with `python icing_history.py backfill`, then `verify` and `report`.")
+        REPORT.charts["hist_year"] = ChartItem("G-AIRMET skill by year", empty="No icing history built yet.")
+    else:
+        st.caption(
+            f"G-AIRMET icing forecasts scored against pilot reports, {hv['cycle'].min():%b %Y} – {hv['cycle'].max():%b %Y}, "
+            "using the method of NOAA Technical Memorandum OAR GSD-50 (regular issuances, reports within ±30 min, "
+            "moderate-or-greater = light-moderate or worse). Independent of the filters on the left."
+        )
+        c1, c2 = st.columns(2)
+        lead = c1.segmented_control("Forecast lead (h)", [0, 3, 6, 9, 12], default=0, key="hist_lead") or 0
+        season = c2.segmented_control("Season", ["All year", "Jan–Mar (GSD-50 season)"], default="All year",
+                                      key="hist_season") or "All year"
+        sel = hv[hv["lead_h"] == lead]
+        if season != "All year":
+            sel = sel[sel["jfm"]]
+        yearly = summarize(sel, ["year"])
+        long = yearly.melt(id_vars=["year"], value_vars=["POD", "POFD", "PSS"], var_name="Score", value_name="value")
+        score_scale = alt.Scale(domain=["POD", "POFD", "PSS"], range=SCORE_COLORS)
+        base = alt.Chart(long).encode(
+            x=alt.X("year:O", title=None, axis=alt.Axis(labelAngle=0)),
+            y=alt.Y("value:Q", title="Score", scale=alt.Scale(domain=[-0.1, 1])),
+            color=alt.Color("Score:N", scale=score_scale, legend=alt.Legend(orient="top", title=None)),
+            tooltip=["year", "Score", alt.Tooltip("value:Q", format=".2f")],
+        )
+        layers = [base.mark_line(strokeWidth=2), base.mark_point(size=64, filled=True)]
+        ref = GSD50_REFERENCE.get(lead, {})
+        if ref:
+            rules = pd.DataFrame([{"Score": k, "value": val, "label": f"GSD-50 {k} {val:.2f}"} for k, val in ref.items()])
+            layers.append(alt.Chart(rules).mark_rule(strokeDash=[4, 4], strokeWidth=1.5).encode(
+                y="value:Q", color=alt.Color("Score:N", scale=score_scale, legend=None),
+                tooltip=["label"]))
+        year_chart = alt.layer(*layers).properties(height=280)
+        st.subheader(f"G-AIRMET skill by year, {lead} h lead" + ("" if season == "All year" else ", January–March"))
+        st.altair_chart(year_chart, width="stretch")
+        st.caption("Dashed lines: GSD-50's G-AIRMET result for Jan–Mar 2013 (POD ≈ 0.60 at 0 h and ≈ 0.50 at 12 h, "
+                   "POFD ≈ 0.40). POD = share of moderate-or-greater reports inside; POFD = share of lighter or "
+                   "no-icing reports inside; PSS = POD − POFD.")
+        REPORT.charts["hist_year"] = ChartItem(f"G-AIRMET skill by year ({lead} h lead, {season.lower()})", year_chart)
+
+        left, right = st.columns(2)
+        with left:
+            st.subheader("Skill by forecast lead")
+            sel_all = hv if season == "All year" else hv[hv["jfm"]]
+            by_lead = summarize(sel_all, ["lead_h"]).melt(id_vars=["lead_h"], value_vars=["POD", "POFD", "PSS"],
+                                                           var_name="Score", value_name="value")
+            lb = alt.Chart(by_lead).encode(
+                x=alt.X("lead_h:O", title="Lead (h)", axis=alt.Axis(labelAngle=0)),
+                y=alt.Y("value:Q", title="Score", scale=alt.Scale(domain=[-0.1, 1])),
+                color=alt.Color("Score:N", scale=score_scale, legend=alt.Legend(orient="top", title=None)),
+                tooltip=["lead_h", "Score", alt.Tooltip("value:Q", format=".2f")],
+            )
+            lead_chart = (lb.mark_line(strokeWidth=2) + lb.mark_point(size=64, filled=True)).properties(height=240)
+            st.altair_chart(lead_chart, width="stretch")
+            REPORT.charts["hist_lead"] = ChartItem("G-AIRMET skill by forecast lead", lead_chart)
+        with right:
+            st.subheader("Icing pilot reports per month")
+            if hc.empty:
+                st.info("Run `python icing_history.py report` to build the pilot-report record.")
+            else:
+                clim = hc.assign(date=pd.to_datetime(hc["month"]), lighter=hc["reports"] - hc["mog"] - hc["no_icing"])
+                cl = clim.melt(id_vars=["date"], value_vars=["mog", "lighter", "no_icing"], var_name="Reports", value_name="n")
+                cl["Reports"] = cl["Reports"].map({"mog": "Moderate or worse", "lighter": "Trace/light", "no_icing": "No icing"})
+                clim_chart = alt.Chart(cl).mark_line(strokeWidth=2).encode(
+                    x=alt.X("date:T", title=None), y=alt.Y("n:Q", title="Reports (contiguous US)"),
+                    color=alt.Color("Reports:N", scale=alt.Scale(domain=["Moderate or worse", "Trace/light", "No icing"],
+                                                                 range=SCORE_COLORS), legend=alt.Legend(orient="top", title=None)),
+                    tooltip=[alt.Tooltip("date:T", format="%b %Y"), "Reports", "n"],
+                ).properties(height=240)
+                st.altair_chart(clim_chart, width="stretch")
+                REPORT.charts["hist_clim"] = ChartItem("Icing pilot reports per month (contiguous US)", clim_chart)
+
+        st.subheader("By year")
+        tbl = yearly[["year", "forecasts", "hits", "misses", "false_alarms", "correct_no", "POD", "POFD", "PSS", "volume_pct"]]
+        gsd = {"year": "GSD-50 (Jan–Mar 2013)", "forecasts": None, "hits": None, "misses": None, "false_alarms": None,
+               "correct_no": None, "POD": ref.get("POD"), "POFD": ref.get("POFD"), "PSS": None, "volume_pct": None}
+        hist_table = pd.concat([tbl.astype({"year": str}), pd.DataFrame([gsd])], ignore_index=True).rename(columns={
+            "year": "Year", "forecasts": "Forecasts", "hits": "Hits", "misses": "Misses", "false_alarms": "False alarms",
+            "correct_no": "Correct no", "volume_pct": "Airspace covered %"}).round(3)
+        st.dataframe(hist_table, width="stretch", hide_index=True)
+        REPORT.tables["hist"] = TableItem(f"G-AIRMET verification by year ({lead} h lead, {season.lower()})", hist_table, limit=20)
 
 # ---------------------------------------------------------------- PDF export
 with pdf_slot:

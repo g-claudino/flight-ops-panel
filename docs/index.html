@@ -11,7 +11,7 @@
   --surface-0: #f4f4f2; --surface-1: #fcfcfb; --surface-2: #ffffff;
   --border: #dddcd6; --text-primary: #0b0b0b; --text-secondary: #52514e; --text-muted: #77766f;
   --accent: #2a78d6; --accent-ink: #ffffff; --chip: #e7eefb; --chip-ink: #173d6e;
-  --takeoff: #2a78d6; --landing: #eb6834; --icing: #6250d6; --grid: #e6e5e0;
+  --takeoff: #2a78d6; --landing: #eb6834; --icing: #6250d6; --score3: #1baf7a; --grid: #e6e5e0;
   --warn-bg: #fff4d6; --warn-ink: #6b4b00;
   color-scheme: light;
 }
@@ -20,7 +20,7 @@
     --surface-0: #121211; --surface-1: #1a1a19; --surface-2: #222220;
     --border: #34332f; --text-primary: #f0efec; --text-secondary: #c3c2b7; --text-muted: #96958c;
     --accent: #3987e5; --accent-ink: #0b0b0b; --chip: #1f3350; --chip-ink: #d6e5fb;
-    --takeoff: #3987e5; --landing: #d95926; --icing: #9085e9; --grid: #2c2c29;
+    --takeoff: #3987e5; --landing: #d95926; --icing: #9085e9; --score3: #199e70; --grid: #2c2c29;
     --warn-bg: #3a2f10; --warn-ink: #f6dfa0;
     color-scheme: dark;
   }
@@ -29,7 +29,7 @@
   --surface-0: #121211; --surface-1: #1a1a19; --surface-2: #222220;
   --border: #34332f; --text-primary: #f0efec; --text-secondary: #c3c2b7; --text-muted: #96958c;
   --accent: #3987e5; --accent-ink: #0b0b0b; --chip: #1f3350; --chip-ink: #d6e5fb;
-  --takeoff: #3987e5; --landing: #d95926; --icing: #9085e9; --grid: #2c2c29;
+  --takeoff: #3987e5; --landing: #d95926; --icing: #9085e9; --score3: #199e70; --grid: #2c2c29;
   --warn-bg: #3a2f10; --warn-ink: #f6dfa0;
   color-scheme: dark;
 }
@@ -112,6 +112,8 @@ th[aria-sort="descending"]::after { content: " ▼"; font-size: 10px; }
 footer { color: var(--text-muted); font-size: 12px; padding: 0 24px 30px; }
 footer a, .note a { color: inherit; }
 h3.sect { font-size: 17px; margin: 22px 0 10px; }
+.row-controls { display: flex; flex-wrap: wrap; gap: 16px; }
+.row-controls .field { min-width: 220px; }
 .toggle { display: flex; gap: 8px; align-items: center; font-size: 13px; margin: 4px 0 10px; }
 @media (max-width: 900px) {
   .layout { grid-template-columns: 1fr; padding: 8px 16px 32px; }
@@ -178,6 +180,7 @@ h3.sect { font-size: 17px; margin: 22px 0 10px; }
       <button role="tab" data-tab="ice" aria-selected="false">Icing</button>
       <button role="tab" data-tab="dur" aria-selected="false">Flight duration</button>
       <button role="tab" data-tab="break" aria-selected="false">Breakdown</button>
+      <button role="tab" data-tab="hist" aria-selected="false">Icing history</button>
     </div>
 
     <section class="panel" data-panel="time">
@@ -199,8 +202,10 @@ h3.sect { font-size: 17px; margin: 22px 0 10px; }
       <div class="card"><h3>Highest crosswind relative to the type's maximum demonstrated</h3><div id="tblRef"></div>
         <p class="note">Reference values: maximum demonstrated crosswind, dry runway (<code>crosswind_analysis/max_demonstrated_crosswind.csv</code>).
         <b>Source</b>: <i>TCDS</i> = read from a type certificate data sheet (few types publish it there; most TCDS refer to the flight manual);
-        <i>secondary</i> = AFM/FCOM/POH value as quoted elsewhere; <i>assumed</i> = copied from a sibling variant.
-        When the reference includes gusts, the gust crosswind is compared. Not an operating limit.</p></div>
+        <i>investigation report</i> = AFM/FCOM value quoted in an official accident/incident report;
+        <i>secondary</i> = value as quoted elsewhere; <i>assumed</i> = copied from a sibling variant.
+        Steady crosswind is compared with the steady reference and gust crosswind with the gust reference (e.g. A320: 33 kt gusting 38 kt);
+        the worse ratio counts. Not an operating limit.</p></div>
     </section>
 
     <section class="panel" data-panel="ice" hidden>
@@ -234,6 +239,24 @@ h3.sect { font-size: 17px; margin: 22px 0 10px; }
         </select>
       </div>
       <div class="card"><div id="tblBreak"></div></div>
+    </section>
+
+    <section class="panel" data-panel="hist" hidden>
+      <p class="note" id="histIntro">Loading…</p>
+      <div class="row-controls">
+        <div class="field"><span class="label">Forecast lead (h)</span>
+          <div class="seg" id="histLead"><button data-v="0" aria-pressed="true">0</button><button data-v="3" aria-pressed="false">3</button><button data-v="6" aria-pressed="false">6</button><button data-v="9" aria-pressed="false">9</button><button data-v="12" aria-pressed="false">12</button></div></div>
+        <div class="field"><span class="label">Season</span>
+          <div class="seg" id="histSeason"><button data-v="all" aria-pressed="true">All year</button><button data-v="jfm" aria-pressed="false">Jan–Mar (GSD-50 season)</button></div></div>
+      </div>
+      <div class="card"><h3 id="histYearTitle">G-AIRMET skill by year</h3><div class="chart" id="chartHistYear"></div>
+        <p class="note">Dashed lines: GSD-50's G-AIRMET result for Jan–Mar 2013 (POD ≈ 0.60 at 0 h and ≈ 0.50 at 12 h, POFD ≈ 0.40).
+        POD = share of moderate-or-greater reports inside; POFD = share of lighter or no-icing reports inside; PSS = POD − POFD.</p></div>
+      <div class="grid2">
+        <div class="card"><h3>Skill by forecast lead</h3><div class="chart" id="chartHistLead"></div></div>
+        <div class="card"><h3>Icing pilot reports per month (contiguous US)</h3><div class="chart" id="chartHistClim"></div></div>
+      </div>
+      <div class="card"><h3>By year</h3><div id="tblHist"></div></div>
     </section>
   </main>
 </div>
@@ -316,11 +339,18 @@ const label = {takeoff: "Takeoff", landing: "Landing"};
 function withRef(e) {
   const r = (S.index.crosswind_ref || {})[aircraftInfo(e.icao24).type];
   if (!r || e.xw == null) return null;
-  const [family, toKt, ldKt, gust, kind, conf, srcType] = r;
+  const [family, toKt, toGust, ldKt, ldGust, kind, conf, srcType] = r;
   if ($("tcdsOnly").checked && srcType !== "TCDS") return null;
-  const ref = e.event === "takeoff" ? toKt : ldKt;
-  const used = gust === "yes" && e.gxw != null ? Math.max(e.gxw, e.xw) : e.xw;
-  return {...e, type: aircraftInfo(e.icao24).type, family, ref, used, pct: Math.round((1000 * used) / ref) / 10, kind, gust, conf, srcType};
+  const refGust = e.event === "takeoff" ? toGust : ldGust;
+  const ref = (e.event === "takeoff" ? toKt : ldKt) ?? refGust;  // a gust-inclusive value also bounds the steady wind
+  if (ref == null) return null;
+  const rSteady = e.xw / ref;
+  const gustXw = e.gxw != null ? Math.max(e.gxw, e.xw) : null;
+  const rGust = refGust != null && gustXw != null ? gustXw / refGust : -1;
+  const gustWins = rGust > rSteady;
+  const used = gustWins ? gustXw : e.xw;
+  return {...e, type: aircraftInfo(e.icao24).type, family, ref, refGust, used, basis: gustWins ? "gust" : "steady",
+          pct: Math.round(1000 * Math.max(rSteady, rGust)) / 10, kind, conf, srcType};
 }
 function aircraftInfo(icao) { return S.aircraft.get(icao) || {icao24: icao, reg: null, manufacturer: UNKNOWN, type: UNKNOWN, model: null, operator: null, country: UNKNOWN, label: `? · ? · ${icao}`}; }
 function groupBy(rows, keyFn) {
@@ -545,6 +575,7 @@ async function update() {
               dimLabel: $("dim").selectedOptions[0].textContent};
 
   renderTime(ctx); renderWind(ctx); renderIce(ctx); renderVerif(all.verif); renderDur(ctx); renderBreak(ctx);
+  await renderHistory();
 }
 
 function renderTime({f, events, wind, encounters, icing}) {
@@ -688,9 +719,10 @@ function renderRef(wind) {
     {key: "time", label: "Time (UTC)"}, {key: "ev", label: "Event"}, {key: "callsign", label: "Callsign"}, {key: "reg", label: "Reg."},
     {key: "type", label: "Type"}, {key: "airport", label: "Airport"}, {key: "runway", label: "Runway"},
     {key: "wdir", label: "Wind dir"}, {key: "wspd", label: "Wind kt", num: true}, {key: "wgst", label: "Gust kt", num: true},
-    {key: "used", label: "Crosswind used (kt)", num: true, fmt: n1}, {key: "ref", label: "Reference (kt)", num: true},
+    {key: "used", label: "Crosswind used (kt)", num: true, fmt: n1}, {key: "basis", label: "Compared"},
+    {key: "ref", label: "Ref. steady (kt)", num: true}, {key: "refGust", label: "Ref. gust (kt)", num: true},
     {key: "pct", label: "% of reference", num: true, fmt: n1}, {key: "kind", label: "Reference type"},
-    {key: "gust", label: "Gusts incl."}, {key: "srcType", label: "Source"}, {key: "conf", label: "Ref. confidence"},
+    {key: "srcType", label: "Source"}, {key: "conf", label: "Ref. confidence"},
   ], rows);
 }
 
@@ -748,6 +780,71 @@ function renderVerif(verif) {
     {key: "pss", label: "PSS (MOG)", num: true, fmt: f2}, {key: "area", label: "Area covered %", num: true, fmt: f1},
     {key: "vol", label: "Airspace covered %", num: true, fmt: f1},
   ], rows);
+}
+
+// ------------------------------------------------------------ icing history (independent of the filters)
+const GSD50 = {0: {POD: 0.60, POFD: 0.40}, 12: {POD: 0.50}};
+const scoreScale = () => ({domain: ["POD", "POFD", "PSS"], range: [css("--takeoff"), css("--landing"), css("--score3")]});
+let historyData = null;
+async function renderHistory() {
+  if (historyData === null) {
+    try { const h = await getJSON("data/history.json"); historyData = {range: h.range, verif: toObjects(h.verif), clim: toObjects(h.clim)}; }
+    catch (e) { historyData = false; }
+  }
+  if (!historyData) { $("histIntro").textContent = "No icing history published yet (icing_history.py, then export_site.py)."; return; }
+  const lead = +(document.querySelector("#histLead [aria-pressed=true]")?.dataset.v || 0);
+  const season = document.querySelector("#histSeason [aria-pressed=true]")?.dataset.v || "all";
+  $("histIntro").textContent = `G-AIRMET icing forecasts scored against pilot reports, ${historyData.range[0]} → ${historyData.range[1]}, ` +
+    "using the method of NOAA Technical Memorandum OAR GSD-50 (regular issuances, reports within ±30 min, " +
+    "moderate-or-greater = light-moderate or worse). Independent of the filters on the left.";
+  const inSeason = (m) => season === "all" || ["01", "02", "03"].includes(m.slice(5, 7));
+  const agg = (rows, keyFn) => [...groupBy(rows, keyFn)].map(([k, rs]) => {
+    const s = (c) => rs.reduce((a, r) => a + r[c], 0);
+    const h = s("hits"), m = s("misses"), f = s("false_alarms"), c = s("correct_no");
+    const POD = h + m ? h / (h + m) : null, POFD = f + c ? f / (f + c) : null;
+    return {key: k, forecasts: s("forecasts"), hits: h, misses: m, false_alarms: f, correct_no: c, POD, POFD,
+            PSS: POD != null && POFD != null ? POD - POFD : null, volume_pct: mean(rs.map((r) => r.volume_pct))};
+  }).sort((a, b) => String(a.key).localeCompare(String(b.key), undefined, {numeric: true}));
+  const sel = historyData.verif.filter((r) => inSeason(r.month));
+  const yearly = agg(sel.filter((r) => r.lead_h === lead), (r) => r.month.slice(0, 4));
+  const melt = (rows, k) => rows.flatMap((r) => ["POD", "POFD", "PSS"].map((sc) => ({[k]: r.key, Score: sc, value: r[sc]})));
+  $("histYearTitle").textContent = `G-AIRMET skill by year, ${lead} h lead${season === "jfm" ? ", January–March" : ""}`;
+  const ref = GSD50[lead] || {};
+  const rules = Object.entries(ref).map(([k, v]) => ({Score: k, value: v, label: `GSD-50 ${k} ${v.toFixed(2)}`}));
+  const enc = (x) => ({
+    x: {field: x, type: "ordinal", title: x === "lead" ? "Lead (h)" : null, axis: {labelAngle: 0}},
+    y: {field: "value", type: "quantitative", title: "Score", scale: {domain: [-0.1, 1]}},
+    color: {field: "Score", type: "nominal", scale: scoreScale(), sort: ["POD", "POFD", "PSS"]},
+    tooltip: [{field: x}, {field: "Score"}, {field: "value", format: ".2f"}],
+  });
+  draw("chartHistYear", {height: 260, layer: [
+    {data: {values: melt(yearly, "year")}, mark: {type: "line", strokeWidth: 2}, encoding: enc("year")},
+    {data: {values: melt(yearly, "year")}, mark: {type: "point", filled: true, size: 64}, encoding: enc("year")},
+    ...(rules.length ? [{data: {values: rules}, mark: {type: "rule", strokeDash: [4, 4], strokeWidth: 1.5},
+        encoding: {y: {field: "value", type: "quantitative"}, color: {field: "Score", type: "nominal", scale: scoreScale(), legend: null},
+                   tooltip: [{field: "label"}]}}] : []),
+  ]});
+  const byLead = agg(sel, (r) => r.lead_h);
+  draw("chartHistLead", {data: {values: melt(byLead, "lead")}, height: 220,
+    layer: [{mark: {type: "line", strokeWidth: 2}, encoding: enc("lead")}, {mark: {type: "point", filled: true, size: 64}, encoding: enc("lead")}]});
+  const clim = historyData.clim.flatMap((r) => [
+    {date: r.month + "-01", Reports: "Moderate or worse", n: r.mog},
+    {date: r.month + "-01", Reports: "Trace/light", n: r.reports - r.mog - r.no_icing},
+    {date: r.month + "-01", Reports: "No icing", n: r.no_icing}]);
+  if (clim.length) draw("chartHistClim", {data: {values: clim}, height: 220, mark: {type: "line", strokeWidth: 2},
+    encoding: {x: {field: "date", type: "temporal", title: null}, y: {field: "n", type: "quantitative", title: "Reports"},
+      color: {field: "Reports", type: "nominal", scale: {domain: ["Moderate or worse", "Trace/light", "No icing"], range: scoreScale().range}},
+      tooltip: [{field: "date", type: "temporal", format: "%b %Y"}, {field: "Reports"}, {field: "n"}]}});
+  else emptyChart("chartHistClim", "No pilot-report record yet.");
+  const f2 = (v) => (v == null ? "" : v.toFixed(2)), f1 = (v) => (v == null ? "" : v.toFixed(1));
+  table("tblHist", [
+    {key: "key", label: "Year"}, {key: "forecasts", label: "Forecasts", num: true}, {key: "hits", label: "Hits", num: true},
+    {key: "misses", label: "Misses", num: true}, {key: "false_alarms", label: "False alarms", num: true},
+    {key: "correct_no", label: "Correct no", num: true}, {key: "POD", label: "POD", num: true, fmt: f2},
+    {key: "POFD", label: "POFD", num: true, fmt: f2}, {key: "PSS", label: "PSS", num: true, fmt: f2},
+    {key: "volume_pct", label: "Airspace covered %", num: true, fmt: f1},
+  ], [...yearly, {key: "GSD-50 (Jan–Mar 2013)", POD: ref.POD ?? null, POFD: ref.POFD ?? null}]);
+  if (S.report) S.report.histLabel = `${lead} h lead, ${season === "jfm" ? "January–March" : "all year"}`;
 }
 
 function renderDur({pairs, flights}) {
@@ -808,7 +905,7 @@ const PDF_LIBS = [
   "https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js",
   "https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.8.2/jspdf.plugin.autotable.min.js",
 ];
-const LIGHT = {"#3987e5": "#2a78d6", "#d95926": "#eb6834", "#9085e9": "#6250d6"};  // dark -> light series colors
+const LIGHT = {"#3987e5": "#2a78d6", "#d95926": "#eb6834", "#9085e9": "#6250d6", "#199e70": "#1baf7a"};  // dark -> light series colors
 const PX_PER_MM = 3.4;
 const PDF_SECTIONS = [
   {id: "summary", label: "Summary", hint: "headline metrics"},
@@ -817,6 +914,7 @@ const PDF_SECTIONS = [
   {id: "ice", label: "Icing", hint: "flights with icing encounters"},
   {id: "dur", label: "Flight duration", hint: "histogram and routes"},
   {id: "break", label: "Breakdown", hint: "table by the dimension chosen in the Breakdown tab"},
+  {id: "history", label: "Icing history", hint: "G-AIRMET skill by year vs NOAA GSD-50, pilot-report record"},
 ];
 const PDF_PREF_KEY = "flightops.pdfSections";
 
@@ -1014,6 +1112,16 @@ async function exportPdf(sections) {
       tbl("tblRoutes", "Routes (takeoff -> landing)", 25);
       if (R.durNote) para(R.durNote);
     }
+    if (want.has("history") && R.charts.chartHistYear) {
+      const first = await prepRow(["chartHistYear"], CW);
+      section(`Icing history: G-AIRMET vs pilot reports (${R.histLabel || ""})`, first.rowH);
+      placeRow(first);
+      placeRow(await prepRow(["chartHistLead", "chartHistClim"], half));
+      tbl("tblHist", "By year", 20);
+      para("Method after NOAA Technical Memorandum OAR GSD-50 (Wandishin & Etherton 2013): regular G-AIRMET issuances, PIREPs " +
+           "within +/-30 min of the valid time, moderate-or-greater = light-moderate or worse; hit = MOG report inside, false alarm = " +
+           "lighter or no-icing report inside. The G-AIRMET archive (IEM) starts in March 2021.", 7.5);
+    }
     if (want.has("break")) {
       section(`Breakdown by ${R.dimLabel.replace(" (takeoffs/landings only)", "")}`);
       tbl("tblBreak", "", 30);
@@ -1066,6 +1174,12 @@ async function boot() {
   for (const id of ["from", "to", "conf", "threshold", "showModel", "dim", "tcdsOnly"]) $(id).addEventListener("change", update);
   $("threshold").addEventListener("input", () => { $("thresholdv").textContent = $("threshold").value; });
   let t; $("callsign").addEventListener("input", () => { clearTimeout(t); t = setTimeout(update, 250); });
+  for (const id of ["histLead", "histSeason"]) {
+    document.querySelectorAll(`#${id} button`).forEach((b) => b.addEventListener("click", () => {
+      document.querySelectorAll(`#${id} button`).forEach((x) => x.setAttribute("aria-pressed", String(x === b)));
+      update();
+    }));
+  }
   document.querySelectorAll("#grain button").forEach((b) => b.addEventListener("click", () => {
     S.grain = b.dataset.v;
     document.querySelectorAll("#grain button").forEach((x) => x.setAttribute("aria-pressed", String(x === b)));

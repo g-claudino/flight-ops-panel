@@ -32,7 +32,8 @@ VERIFY_DIR = DATA_DIR / "icing"
 US_DOMAIN = (24.0, -126.0, 50.0, -66.0)  # lat_min, lon_min, lat_max, lon_max
 GRID_DEG = 0.5
 LEVELS_FT = np.arange(1000, 30001, 1000)
-MOD_PLUS = {"MOD", "MOD-SEV", "SEV", "HVY", "EXTRM"}
+# Moderate-or-greater as in NOAA GSD-50 Table 2.2, where a "Light-Mod" PIREP maps to Moderate.
+MOD_PLUS = {"LGT-MOD", "MOD", "MOD-SEV", "SEV", "HVY", "EXTRM"}
 # product -> (advisory sources it includes, PIREP domain)
 PRODUCTS = {
     "G-AIRMET": ({"G-AIRMET"}, "us"),

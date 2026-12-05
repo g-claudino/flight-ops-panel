@@ -160,20 +160,31 @@ def add_crosswind_reference(events: pd.DataFrame, aircraft: pd.DataFrame) -> pd.
     demonstrated crosswind (or manufacturer guideline) from
     crosswind_analysis/max_demonstrated_crosswind.csv.
 
-    ref_kt: the takeoff or landing reference value for the type;
-    xw_vs_ref_kt: the crosswind compared with it: the gust crosswind when the
-      reference includes gusts and a gust was reported, else the steady one;
-    pct_of_ref: xw_vs_ref_kt as a percentage of ref_kt."""
+    A reference can have a steady value, a gust value ("33 kt gusting 38 kt"),
+    or only a gust-inclusive value (which then also bounds the steady wind).
+
+    ref_kt / ref_gust_kt: the takeoff or landing reference values for the type;
+    pct_of_ref: the larger of steady crosswind / ref_kt and gust crosswind /
+      ref_gust_kt, in %; ref_basis says which one; xw_vs_ref_kt is the
+      crosswind used for it."""
     ref = pd.read_csv(CROSSWIND_REFERENCE).rename(columns={
-        "family": "ref_family", "gust_included": "ref_gust_included", "kind": "ref_kind",
+        "family": "ref_family", "kind": "ref_kind",
         "confidence": "ref_confidence", "source_type": "ref_source_type", "source": "ref_source",
     })
     e = events.merge(aircraft[["icao24", "typecode"]], on="icao24", how="left").merge(ref, on="typecode", how="left")
-    e["ref_kt"] = np.where(e["event"] == "takeoff", e["takeoff_kt"], e["landing_kt"])
-    use_gust = (e["ref_gust_included"] == "yes") & e["gust_crosswind_kt"].notna()
-    e["xw_vs_ref_kt"] = np.where(use_gust, np.fmax(e["gust_crosswind_kt"], e["crosswind_kt"]), e["crosswind_kt"])
-    e["pct_of_ref"] = (100 * e["xw_vs_ref_kt"] / e["ref_kt"]).round(1)
-    return e.drop(columns=["takeoff_kt", "landing_kt"])
+    takeoff = e["event"] == "takeoff"
+    gust_ref = np.where(takeoff, e["takeoff_gust_kt"], e["landing_gust_kt"]).astype(float)
+    steady_ref = np.where(takeoff, e["takeoff_kt"], e["landing_kt"]).astype(float)
+    steady_ref = np.where(np.isnan(steady_ref), gust_ref, steady_ref)
+    gust_xw = np.fmax(e["gust_crosswind_kt"], e["crosswind_kt"])
+    r_steady = e["crosswind_kt"] / steady_ref
+    r_gust = np.where(~np.isnan(gust_ref) & e["gust_crosswind_kt"].notna(), gust_xw / gust_ref, np.nan)
+    gust_wins = np.nan_to_num(r_gust, nan=-1) > np.nan_to_num(r_steady, nan=-1)
+    e["ref_kt"], e["ref_gust_kt"] = steady_ref, gust_ref
+    e["ref_basis"] = np.where(np.isnan(steady_ref), None, np.where(gust_wins, "gust", "steady"))
+    e["xw_vs_ref_kt"] = np.where(gust_wins, gust_xw, e["crosswind_kt"])
+    e["pct_of_ref"] = (100 * np.fmax(r_steady, r_gust)).round(1)
+    return e.drop(columns=["takeoff_kt", "landing_kt", "takeoff_gust_kt", "landing_gust_kt"])
 
 
 def pending_days() -> list[str]:

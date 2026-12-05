@@ -25,8 +25,9 @@ SECTIONS = {
     "ice": ("Icing", "flights with icing encounters"),
     "dur": ("Flight duration", "histogram and routes"),
     "break": ("Breakdown", "table by the dimension chosen in the Breakdown tab"),
+    "history": ("Icing history", "G-AIRMET skill by year vs NOAA GSD-50, pilot-report record"),
 }
-DARK_TO_LIGHT = {"#3987e5": "#2a78d6", "#d95926": "#eb6834", "#9085e9": "#6250d6"}
+DARK_TO_LIGHT = {"#3987e5": "#2a78d6", "#d95926": "#eb6834", "#9085e9": "#6250d6", "#199e70": "#1baf7a"}
 PRINT_CONFIG = {
     "background": "#ffffff", "view": {"stroke": None}, "font": "Helvetica, Arial, sans-serif",
     "axis": {"labelColor": "#52514e", "titleColor": "#52514e", "gridColor": "#e6e5e0", "domainColor": "#c9c8c1",
@@ -272,8 +273,9 @@ def build_pdf(content: ReportContent, sections: list[str], source: str = "") -> 
         chart_row(prep_row(["ref"], CW))
         table("ref")
         para("Reference values: maximum demonstrated crosswind, dry runway. Source TCDS = read from a type certificate data "
-             "sheet; secondary = AFM/FCOM/POH value as quoted elsewhere; assumed = copied from a sibling variant. With "
-             "gust-inclusive references the gust crosswind is compared. Not an operating limit.", 7.5)
+             "sheet; investigation report = AFM/FCOM value quoted in an official accident report; secondary = value as quoted "
+             "elsewhere; assumed = copied from a sibling variant. Steady crosswind is compared with the steady reference and "
+             "gust crosswind with the gust reference; the worse ratio counts. Not an operating limit.", 7.5)
     if "ice" in want:
         section(content.ice_title)
         if content.ice_line:
@@ -292,6 +294,15 @@ def build_pdf(content: ReportContent, sections: list[str], source: str = "") -> 
         table("routes")
         if content.dur_note:
             para(content.dur_note)
+    if "history" in want:
+        first = prep_row(["hist_year"], CW)
+        section("Icing history: G-AIRMET vs pilot reports", follow=first[2])
+        chart_row(first)
+        chart_row(prep_row(["hist_lead", "hist_clim"], half))
+        table("hist")
+        para("Method after NOAA Technical Memorandum OAR GSD-50 (Wandishin & Etherton 2013): regular G-AIRMET issuances, "
+             "PIREPs within +/-30 min of the valid time, moderate-or-greater = light-moderate or worse; hit = MOG report "
+             "inside, false alarm = lighter or no-icing report inside. G-AIRMET archive (IEM) starts March 2021.", 7.5)
     if "break" in want:
         section(content.breakdown_title)
         table("break", title="")

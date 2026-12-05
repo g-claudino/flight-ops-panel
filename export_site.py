@@ -22,6 +22,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from icing_analysis.history import load_history
 from panel.data import CROSSWIND_REFERENCE, load_all
 
 SITE_DATA = Path(__file__).resolve().parent / "docs" / "data"
@@ -114,11 +115,29 @@ def main() -> None:
         }),
         "airports": {k: [v["airport_name"], v["airport_country"]] for k, v in airports.iterrows()},
         "crosswind_ref": {
-            r.typecode: [r.family, r.takeoff_kt, r.landing_kt, r.gust_included, r.kind, r.confidence, r.source_type]
+            r.typecode: [r.family, *(None if pd.isna(v) else float(v) for v in
+                          (r.takeoff_kt, r.takeoff_gust_kt, r.landing_kt, r.landing_gust_kt)),
+                         r.kind, r.confidence, r.source_type]
             for r in pd.read_csv(CROSSWIND_REFERENCE).itertuples()
         },
     }
     (SITE_DATA / "index.json").write_text(json.dumps(index, separators=(",", ":")))
+
+    # Long-term G-AIRMET verification (icing_history.py), aggregated per month and lead.
+    hv, hc = load_history()
+    if len(hv):
+        monthly = hv.groupby(["month", "lead_h"]).agg(
+            hits=("hits", "sum"), misses=("misses", "sum"), false_alarms=("false_alarms", "sum"),
+            correct_no=("correct_no", "sum"), volume_pct=("volume_pct", "mean"), forecasts=("hits", "size"),
+        ).reset_index()
+        monthly["volume_pct"] = monthly["volume_pct"].round(3)
+        history = {
+            "range": [hv["cycle"].min().strftime("%Y-%m-%d"), hv["cycle"].max().strftime("%Y-%m-%d")],
+            "verif": _table(monthly, {c: c for c in monthly.columns}),
+            "clim": _table(hc, {c: c for c in hc.columns}) if len(hc) else {"cols": [], "rows": []},
+        }
+        (SITE_DATA / "history.json").write_text(json.dumps(history, separators=(",", ":")))
+        log.info("Exported icing history: %d month x lead rows", len(monthly))
     size_mb = sum(f.stat().st_size for f in SITE_DATA.iterdir()) / 1e6
     log.info("Exported %d day(s), %d aircraft, %.1f MB -> %s", len(days), len(aircraft), size_mb, SITE_DATA)
 
